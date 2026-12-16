@@ -205,9 +205,9 @@ def cmd_doctor(cfg: Config, _args) -> int:
         except Exception as e:  # noqa: BLE001
             line(False, "Google Calendar", str(e))
     elif cfg.google_client_file.exists():
-        line(False, "Google Calendar", "đã có google-client.json, chạy `souler google-setup`")
+        print("[--] Google Calendar (tuỳ chọn): đã có google-client.json, chạy `souler google-setup` để kết nối")
     else:
-        line(False, "Google Calendar", "chưa thiết lập (Souler vẫn nhắc deadline qua Telegram)")
+        print("[--] Google Calendar (tuỳ chọn): chưa kết nối, Souler nhắc deadline qua Telegram")
     print(f"Nhắc deadline trước: {', '.join(cfg.reminder_offsets)} · giờ yên tĩnh {cfg.quiet_hours} "
           f"· bản tin {cfg.brief_time} ({cfg.timezone})")
     print(f"\nGiới hạn mỗi lượt task: {cfg.task_limit_minutes:g} phút · chờ xin phép: {cfg.approval_wait_minutes:g} phút")
