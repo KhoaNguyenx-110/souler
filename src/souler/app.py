@@ -1,0 +1,542 @@
+"""Bộ điều phối Souler: Telegram ⇄ hàng đợi task ⇄ Claude Code ⇄ báo cáo."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Awaitable, Callable
+
+from . import approvals, gitops
+from .claude_runner import CANCELLED, COMPLETED, TIMEOUT, RunResult, run_claude, write_claude_settings
+from .config import Config, is_within
+from .mailer import send_mail
+from .power import keep_awake
+from .report import CHAT_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT, build_report, fmt_duration, fmt_rate_limit
+from .store import (CANCELLED as T_CANCELLED, DONE, FAILED, FINISHED, QUEUED, RUNNING, STATUS_VI,
+                    WAIT_CONTINUE, Store, Task)
+from .telegram import TelegramError, buttons
+
+log = logging.getLogger("souler")
+
+HELP = """\
+Souler đây. Các lệnh:
+
+/task <dự án> <việc cần làm>
+   Giao task code. <dự án> là tên thư mục trong {root}.
+   Ví dụ: /task my-app Thêm nút đăng xuất vào trang cài đặt, chạy npm test phải pass
+/projects  Danh sách dự án
+/status    Đang làm gì, hàng chờ, hạn mức
+/cancel    Huỷ task đang chạy (phần đã làm vẫn được commit)
+/continue <số task> [chỉ dẫn thêm]   Chạy tiếp thêm một lượt {limit:g} phút
+/end <số task>   Kết thúc task đang chờ tiếp tục
+
+Nhắn tin thường (không có dấu /) = hỏi đáp với Souler.
+
+Mỗi lượt chạy task tối đa {limit:g} phút; xong hay chưa xong Souler đều báo trạng thái
+và lượt dùng. Việc rủi ro sẽ được hỏi trước, chờ tối đa {wait:g} phút.
+"""
+
+COMMANDS = [
+    ("task", "Giao task code: /task <dự án> <việc>"),
+    ("projects", "Danh sách dự án"),
+    ("status", "Đang làm gì, hàng chờ, hạn mức"),
+    ("cancel", "Huỷ task đang chạy"),
+    ("continue", "Chạy tiếp task: /continue <số> [chỉ dẫn]"),
+    ("end", "Kết thúc task: /end <số>"),
+    ("help", "Hướng dẫn"),
+]
+
+
+@dataclass
+class Job:
+    task_id: int
+    resume: bool
+    extra: str = ""
+
+
+Runner = Callable[..., Awaitable[RunResult]]
+Mailer = Callable[[Config, str, str], None]
+
+
+class Souler:
+    def __init__(self, cfg: Config, tg, store: Store, *, runner: Runner = run_claude,
+                 mailer: Mailer = send_mail):
+        self.cfg = cfg
+        self.tg = tg
+        self.store = store
+        self.runner = runner
+        self.mailer = mailer
+        self.queue: asyncio.Queue[Job] = asyncio.Queue()
+        self.current: Task | None = None
+        self.current_started = 0.0
+        self.cancel_event: asyncio.Event | None = None
+        self.approval_msgs: dict[str, tuple[int, str]] = {}  # rid -> (message_id, mô tả)
+        self.answered: set[str] = set()
+        self.confirms: dict[str, dict] = {}  # token -> việc chờ xác nhận
+        self.chat_lock = asyncio.Lock()
+        self.last_rate_limit: dict | None = None
+        self._bg: set[asyncio.Task] = set()
+
+    # ------------------------------------------------------------------ vòng chạy chính
+    async def run(self) -> None:
+        self.cfg.ensure_dirs()
+        write_claude_settings(self.cfg)
+        self._recover()
+        try:
+            await self.tg.set_commands(COMMANDS)
+        except TelegramError as e:
+            log.warning("setMyCommands: %s", e)
+        await self.notify("Souler đã khởi động trên máy ở nhà. Gửi /help để xem lệnh.")
+        await asyncio.gather(self.poll_loop(), self.worker_loop(), self.approvals_loop())
+
+    def _recover(self) -> None:
+        for f in self.cfg.approvals_dir.glob("*.json"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        for t in self.store.by_status(RUNNING):
+            self.store.update(t, status=WAIT_CONTINUE,
+                              last_report="Souler bị tắt giữa chừng khi đang chạy task này.")
+        for t in self.store.by_status(QUEUED):
+            self.queue.put_nowait(Job(t.id, resume=t.runs > 0))
+
+    async def notify(self, text: str, markup: dict | None = None) -> int | None:
+        if not self.cfg.owner_chat_id:
+            log.warning("Chưa có owner_chat_id, không gửi được: %s", text[:80])
+            return None
+        try:
+            return await self.tg.send(self.cfg.owner_chat_id, text, markup)
+        except TelegramError as e:
+            log.error("Gửi Telegram lỗi: %s", e)
+            return None
+
+    async def poll_loop(self) -> None:
+        offset = int(self.store.kv_get("tg_offset", "0") or 0) or None
+        backoff = 2
+        while True:
+            try:
+                updates = await self.tg.get_updates(offset)
+                backoff = 2
+            except TelegramError as e:
+                log.warning("getUpdates: %s", e)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60)
+                continue
+            for u in updates:
+                offset = u["update_id"] + 1
+                self.store.kv_set("tg_offset", str(offset))
+                try:
+                    await self.handle_update(u)
+                except Exception:  # noqa: BLE001 - một tin lỗi không được làm sập Souler
+                    log.exception("Lỗi khi xử lý tin nhắn")
+                    await self.notify("Souler gặp lỗi khi xử lý tin vừa rồi (đã ghi vào nhật ký).")
+
+    # ------------------------------------------------------------------ nhận tin
+    def _is_owner(self, chat_id: int | None, user_id: int | None) -> bool:
+        owner = self.cfg.owner_chat_id
+        return bool(owner) and (chat_id == owner or user_id == owner)
+
+    async def handle_update(self, u: dict) -> None:
+        if "callback_query" in u:
+            cq = u["callback_query"]
+            chat_id = (cq.get("message") or {}).get("chat", {}).get("id")
+            if not self._is_owner(chat_id, (cq.get("from") or {}).get("id")):
+                log.warning("Bỏ qua nút bấm từ người lạ: %s", (cq.get("from") or {}).get("id"))
+                return
+            await self.handle_callback(cq)
+            return
+        msg = u.get("message")
+        if not msg:
+            return
+        chat = msg.get("chat") or {}
+        if not self._is_owner(chat.get("id"), (msg.get("from") or {}).get("id")) or chat.get("type") != "private":
+            log.warning("Bỏ qua tin từ người lạ: chat %s", chat.get("id"))
+            return
+        text = (msg.get("text") or "").strip()
+        if not text:
+            if msg.get("voice") or msg.get("audio"):
+                await self.notify("Souler chưa nghe được tin nhắn thoại (sẽ có ở bản sau). Bạn gõ chữ giúp mình nhé.")
+            else:
+                await self.notify("Souler hiện chỉ đọc được tin nhắn chữ.")
+            return
+        await self.route(text)
+
+    async def route(self, text: str) -> None:
+        if not text.startswith("/"):
+            t = asyncio.create_task(self.chat(text))
+            self._bg.add(t)  # giữ tham chiếu để task không bị dọn giữa chừng
+            t.add_done_callback(self._bg.discard)
+            return
+        cmd, _, rest = text.partition(" ")
+        cmd = cmd.split("@", 1)[0].lower()
+        rest = rest.strip()
+        if cmd in ("/start", "/help"):
+            await self.notify(HELP.format(root=self.cfg.allowed_root, limit=self.cfg.task_limit_minutes,
+                                          wait=self.cfg.approval_wait_minutes))
+        elif cmd == "/projects":
+            await self.notify(self.projects_text())
+        elif cmd == "/task":
+            project, _, prompt = rest.partition(" ")
+            await self.new_task(project.strip(), prompt.strip())
+        elif cmd == "/status":
+            await self.notify(self.status_text())
+        elif cmd == "/cancel":
+            await self.cancel_current()
+        elif cmd == "/continue":
+            num, _, extra = rest.partition(" ")
+            await self.continue_task(num, extra.strip())
+        elif cmd == "/end":
+            await self.end_task(rest)
+        else:
+            await self.notify("Lệnh không rõ. Gửi /help để xem các lệnh.")
+
+    # ------------------------------------------------------------------ dự án & task
+    def list_projects(self) -> list[str]:
+        root = self.cfg.allowed_root
+        if not root.is_dir():
+            return []
+        blocked = {b.lower() for b in self.cfg.blocked_projects}
+        return sorted(p.name for p in root.iterdir()
+                      if p.is_dir() and not p.name.startswith(".") and p.name.lower() not in blocked)
+
+    def projects_text(self) -> str:
+        names = self.list_projects()
+        if not names:
+            return f"Không có dự án nào trong {self.cfg.allowed_root}."
+        lines = []
+        for n in names:
+            p = self.cfg.allowed_root / n
+            mark = "git" if gitops.is_repo(p) else "chưa có git"
+            lines.append(f"- {n} ({mark})")
+        return "Dự án trong " + str(self.cfg.allowed_root) + ":\n" + "\n".join(lines)
+
+    def resolve_project(self, name: str) -> tuple[Path | None, str]:
+        if not name:
+            return None, "Thiếu tên dự án. Cú pháp: /task <dự án> <việc cần làm>"
+        if any(c in name for c in "\\/:") or name in (".", ".."):
+            return None, "Tên dự án chỉ là tên thư mục, không chứa đường dẫn."
+        names = {n.lower(): n for n in self.list_projects()}
+        real = names.get(name.lower())
+        if not real:
+            return None, f"Không thấy dự án \"{name}\".\n" + self.projects_text()
+        path = (self.cfg.allowed_root / real).resolve()
+        if not is_within(path, self.cfg.allowed_root) or is_within(path, self.cfg.data_dir):
+            return None, "Dự án này nằm ngoài vùng được phép."
+        return path, real
+
+    async def new_task(self, project: str, prompt: str) -> None:
+        path, name_or_err = self.resolve_project(project)
+        if path is None:
+            await self.notify(name_or_err)
+            return
+        if not prompt:
+            await self.notify("Thiếu nội dung task. Ví dụ: /task my-app Sửa lỗi nút đăng nhập")
+            return
+        name = name_or_err
+        if not await asyncio.to_thread(gitops.is_repo, path):
+            token = self._confirm({"kind": "init", "project": name, "prompt": prompt})
+            await self.notify(
+                f"Dự án {name} chưa dùng git. Souler cần git để làm trên nhánh riêng và commit phần việc.\n"
+                "Tạo git cho dự án này (commit toàn bộ file hiện có làm mốc ban đầu)?",
+                buttons([("Tạo git rồi làm", f"cf:{token}:y"), ("Huỷ", f"cf:{token}:n")]))
+            return
+        if await asyncio.to_thread(gitops.is_dirty, path):
+            token = self._confirm({"kind": "dirty", "project": name, "prompt": prompt})
+            await self.notify(
+                f"Dự án {name} đang có thay đổi chưa commit (có thể bạn đang sửa dở).\n"
+                "Nếu tiếp tục, các thay đổi đó sẽ được mang sang nhánh của task và commit cùng.",
+                buttons([("Vẫn làm", f"cf:{token}:y"), ("Huỷ", f"cf:{token}:n")]))
+            return
+        await self.enqueue_new(name, prompt)
+
+    def _confirm(self, data: dict) -> str:
+        token = secrets.token_hex(4)
+        data["at"] = time.time()
+        self.confirms[token] = data
+        return token
+
+    async def enqueue_new(self, project: str, prompt: str) -> Task:
+        task = self.store.create(project, prompt, str(uuid.uuid4()))
+        self.store.update(task, branch=f"souler/task-{task.id}")
+        ahead = self.queue.qsize() + (1 if self.current else 0)
+        note = f" Đang có {ahead} task trước, sẽ làm khi tới lượt." if ahead else ""
+        await self.notify(f"Đã nhận task #{task.id} cho dự án {project}.{note}")
+        await self.queue.put(Job(task.id, resume=False))
+        return task
+
+    async def continue_task(self, num: str, extra: str = "") -> None:
+        task = self.store.get(int(num)) if num.isdigit() else None
+        if not task:
+            await self.notify("Không thấy task đó. Cú pháp: /continue <số task> [chỉ dẫn thêm]")
+            return
+        if task.status not in (WAIT_CONTINUE, FINISHED, DONE, FAILED):
+            await self.notify(f"Task #{task.id} đang {STATUS_VI.get(task.status, task.status)}, không cần tiếp tục.")
+            return
+        self.store.update(task, status=QUEUED)
+        await self.notify(f"Sẽ chạy tiếp task #{task.id} thêm một lượt {self.cfg.task_limit_minutes:g} phút.")
+        await self.queue.put(Job(task.id, resume=True, extra=extra))
+
+    async def end_task(self, num: str) -> None:
+        task = self.store.get(int(num)) if num.strip().isdigit() else None
+        if not task:
+            await self.notify("Không thấy task đó. Cú pháp: /end <số task>")
+            return
+        if task.status == WAIT_CONTINUE:
+            self.store.update(task, status=FINISHED)
+        await self.notify(f"Đã kết thúc task #{task.id}. Phần việc nằm ở nhánh {task.branch}.")
+
+    async def cancel_current(self) -> None:
+        if not self.current or not self.cancel_event:
+            await self.notify("Không có task nào đang chạy.")
+            return
+        self.cancel_event.set()
+        await self.notify(f"Đang huỷ task #{self.current.id}… phần đã làm sẽ được commit và báo cáo.")
+
+    # ------------------------------------------------------------------ nút bấm
+    async def handle_callback(self, cq: dict) -> None:
+        data = str(cq.get("data") or "")
+        msg = cq.get("message") or {}
+        chat_id, msg_id = (msg.get("chat") or {}).get("id"), msg.get("message_id")
+        kind, _, rest = data.partition(":")
+        if kind == "ap":
+            rid, _, yn = rest.partition(":")
+            ok = approvals.answer(self.cfg.approvals_dir, rid, yn == "y")
+            self.answered.add(rid)
+            desc = self.approval_msgs.get(rid, (0, ""))[1]
+            if ok:
+                verdict = "ĐÃ ĐỒNG Ý" if yn == "y" else "ĐÃ TỪ CHỐI"
+            else:
+                verdict = "Yêu cầu đã hết hạn (đã tự từ chối)"
+            await self.tg.answer_callback(cq["id"], verdict)
+            if chat_id and msg_id:
+                await self.tg.edit(chat_id, msg_id, f"{desc}\n\n→ {verdict}")
+        elif kind == "cf":
+            token, _, yn = rest.partition(":")
+            item = self.confirms.pop(token, None)
+            await self.tg.answer_callback(cq["id"])
+            if not item:
+                await self.notify("Yêu cầu này không còn hiệu lực.")
+                return
+            if chat_id and msg_id:
+                await self.tg.edit(chat_id, msg_id, (msg.get("text") or "") + ("\n\n→ Đồng ý" if yn == "y" else "\n\n→ Huỷ"))
+            if yn != "y":
+                await self.notify("Đã huỷ, chưa tạo task.")
+                return
+            path, name = self.resolve_project(item["project"])
+            if path is None:
+                await self.notify(name)
+                return
+            if item["kind"] == "init":
+                try:
+                    await asyncio.to_thread(gitops.init_repo, path)
+                except gitops.GitError as e:
+                    await self.notify(f"Không tạo được git: {e}")
+                    return
+            await self.enqueue_new(name, item["prompt"])
+        elif kind == "ct":
+            await self.tg.answer_callback(cq["id"])
+            await self.continue_task(rest)
+        elif kind == "end":
+            await self.tg.answer_callback(cq["id"])
+            await self.end_task(rest)
+        else:
+            await self.tg.answer_callback(cq["id"])
+
+    # ------------------------------------------------------------------ xin phép
+    async def approvals_loop(self) -> None:
+        while True:
+            try:
+                await self.check_approvals()
+            except Exception:  # noqa: BLE001
+                log.exception("approvals_loop")
+            await asyncio.sleep(1)
+
+    async def check_approvals(self) -> None:
+        d = self.cfg.approvals_dir
+        pending = {r.id: r for r in approvals.pending_requests(d)}
+        for rid, req in pending.items():
+            if rid in self.approval_msgs:
+                continue
+            wait_min = max(1, round((req.expires - time.time()) / 60))
+            desc = (f"Task #{req.task_id} xin phép làm việc rủi ro:\n{req.summary}\n\n"
+                    f"Lý do hỏi: {req.reason}\nChờ tối đa {wait_min} phút, quá giờ sẽ tự từ chối.")
+            mid = await self.notify(desc, buttons([("Đồng ý", f"ap:{rid}:y"), ("Từ chối", f"ap:{rid}:n")]))
+            self.approval_msgs[rid] = (mid or 0, desc)
+        for rid in list(self.approval_msgs):
+            if rid not in pending:
+                mid, desc = self.approval_msgs.pop(rid)
+                if rid not in self.answered and mid and self.cfg.owner_chat_id:
+                    await self.tg.edit(self.cfg.owner_chat_id, mid, f"{desc}\n\n→ Hết giờ, đã tự từ chối.")
+                self.answered.discard(rid)
+
+    # ------------------------------------------------------------------ chạy task
+    async def worker_loop(self) -> None:
+        while True:
+            job = await self.queue.get()
+            try:
+                await self.execute(job)
+            except Exception as e:  # noqa: BLE001
+                log.exception("Task %s lỗi", job.task_id)
+                task = self.store.get(job.task_id)
+                if task:
+                    self.store.update(task, status=FAILED)
+                await self.notify(f"Task #{job.task_id} gặp lỗi của Souler: {type(e).__name__}: {e}")
+            finally:
+                self.current = None
+                self.cancel_event = None
+
+    async def execute(self, job: Job) -> None:
+        task = self.store.get(job.task_id)
+        if not task or task.status in (T_CANCELLED, FINISHED):
+            return
+        path, name = self.resolve_project(task.project)
+        if path is None:
+            self.store.update(task, status=FAILED)
+            await self.notify(f"Task #{task.id}: {name}")
+            return
+        repo = await asyncio.to_thread(gitops.repo_root, path)
+
+        # Chuẩn bị nhánh
+        git_note = ""
+        if not job.resume or not task.base_sha:
+            base_branch = await asyncio.to_thread(gitops.current_branch, repo)
+            base_sha = await asyncio.to_thread(gitops.head_sha, repo)
+            await asyncio.to_thread(gitops.checkout_new_branch, repo, task.branch)
+            self.store.update(task, base_branch=base_branch, base_sha=base_sha)
+        else:
+            cur = await asyncio.to_thread(gitops.current_branch, repo)
+            if cur != task.branch:
+                if await asyncio.to_thread(gitops.is_dirty, repo):
+                    self.store.update(task, status=WAIT_CONTINUE)
+                    await self.notify(f"Task #{task.id}: dự án đang ở nhánh {cur} và có thay đổi chưa commit, "
+                                      f"Souler không chuyển sang {task.branch} để tránh lẫn code. "
+                                      "Bạn commit/cất thay đổi rồi /continue lại nhé.")
+                    return
+                await asyncio.to_thread(gitops.checkout_new_branch, repo, task.branch)
+                git_note = f"Souler đã chuyển dự án từ nhánh {cur} sang {task.branch} để làm tiếp."
+
+        run_no = task.runs + 1
+        self.store.update(task, status=RUNNING, runs=run_no)
+        self.current, self.current_started = task, time.time()
+        self.cancel_event = asyncio.Event()
+        limit_s = self.cfg.task_limit_minutes * 60
+        await self.notify(f"Bắt đầu task #{task.id} (lượt {run_no}, tối đa {self.cfg.task_limit_minutes:g} phút) "
+                          f"trên nhánh {task.branch}.")
+
+        if job.resume:
+            prompt = (f"Tiếp tục task này (lượt {run_no}). Bạn có thêm tối đa {self.cfg.task_limit_minutes:g} phút. "
+                      "Xem lại danh sách việc và trạng thái code hiện tại rồi làm tiếp phần còn lại.")
+            if job.extra:
+                prompt += f"\n\nChỉ dẫn thêm của chủ: {job.extra}"
+        else:
+            prompt = task.prompt
+        system = TASK_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir, branch=task.branch,
+                                           limit=f"{self.cfg.task_limit_minutes:g}")
+        log_file = self.cfg.logs_dir / f"task-{task.id}-run-{run_no}.jsonl"
+        with keep_awake():
+            run = await self.runner(
+                self.cfg, prompt, cwd=path, session_id=task.session_id, resume=job.resume,
+                system_prompt=system, time_limit_s=limit_s,
+                extra_env={"SOULER_TASK_ID": str(task.id), "SOULER_MODE": "task"},
+                log_file=log_file, cancel_event=self.cancel_event)
+        if run.rate_limit:
+            self.last_rate_limit = run.rate_limit
+        if job.resume and run.status != COMPLETED and "No conversation found" in run.error:
+            run.error += "\n(Không tìm thấy phiên cũ để chạy tiếp; hãy giao lại task mới với mô tả phần còn thiếu.)"
+
+        # Commit phần việc (kể cả khi dừng giữa chừng) để không mất gì
+        label = {COMPLETED: "xong lượt", CANCELLED: "huỷ giữa chừng"}.get(run.status, "dừng giữa chừng")
+        try:
+            commit = await asyncio.to_thread(
+                gitops.commit_all, repo, f"souler: task #{task.id} lượt {run_no} ({label})\n\n{task.prompt[:500]}")
+        except gitops.GitError as e:
+            commit, git_note = None, (git_note + f" Commit lỗi: {e}").strip()
+        diff = await asyncio.to_thread(gitops.summarize, repo, task.base_sha)
+
+        self.store.update(task, seconds=task.seconds + run.duration_s,
+                          tokens=task.tokens + run.usage.total_tokens,
+                          cost_usd=task.cost_usd + run.usage.cost_usd)
+        rep = build_report(task, run, commit, diff, limit_min=self.cfg.task_limit_minutes, git_note=git_note)
+        if run.status == CANCELLED:
+            status = T_CANCELLED
+        elif rep.finished:
+            status = DONE
+        else:
+            status = WAIT_CONTINUE
+        self.store.update(task, status=status, last_report=rep.full)
+
+        markup = None if rep.finished else buttons([("Tiếp tục", f"ct:{task.id}"), ("Kết thúc", f"end:{task.id}")])
+        await self.notify(rep.short, markup)
+        await self.send_mail_report(f"[Souler] {rep.headline}", rep.full)
+
+    async def send_mail_report(self, subject: str, body: str) -> None:
+        if not self.cfg.mail_ready:
+            await self.notify("(Chưa cấu hình Gmail nên chưa gửi mail báo cáo.)")
+            return
+        try:
+            await asyncio.to_thread(self.mailer, self.cfg, subject, body)
+        except Exception as e:  # noqa: BLE001
+            log.exception("Gửi mail lỗi")
+            await self.notify(f"Gửi mail báo cáo lỗi: {type(e).__name__}: {e}")
+
+    # ------------------------------------------------------------------ trạng thái
+    def status_text(self) -> str:
+        lines = []
+        if self.current:
+            el = time.time() - self.current_started
+            lines.append(f"Đang chạy task #{self.current.id} ({self.current.project}), "
+                         f"lượt {self.current.runs}, đã {fmt_duration(el)} / {self.cfg.task_limit_minutes:g} phút.")
+        else:
+            lines.append("Không có task nào đang chạy.")
+        waiting = self.store.by_status(QUEUED)
+        if waiting:
+            lines.append("Hàng chờ: " + ", ".join(f"#{t.id}" for t in waiting))
+        cont = self.store.by_status(WAIT_CONTINUE)
+        if cont:
+            lines.append("Chờ bạn bảo tiếp tục: " + ", ".join(f"#{t.id} ({t.project})" for t in cont))
+        recent = self.store.recent(5)
+        if recent:
+            lines.append("\nGần đây:")
+            lines += [f"#{t.id} {t.project}: {STATUS_VI.get(t.status, t.status)} · {t.runs} lượt · "
+                      f"{fmt_duration(t.seconds)}" for t in recent]
+        lines.append("\n" + fmt_rate_limit(self.last_rate_limit))
+        return "\n".join(lines)
+
+    # ------------------------------------------------------------------ hỏi đáp
+    async def chat(self, text: str) -> None:
+        async with self.chat_lock:
+            last_id = self.store.kv_get("chat_session")
+            last_at = float(self.store.kv_get("chat_at", "0") or 0)
+            resume = bool(last_id) and time.time() - last_at < 30 * 60
+            sid = last_id if resume else str(uuid.uuid4())
+            run = await self.runner(
+                self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=resume,
+                system_prompt=CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir),
+                time_limit_s=self.cfg.chat_limit_minutes * 60,
+                extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
+                log_file=self.cfg.logs_dir / "chat.jsonl")
+            if resume and run.status != COMPLETED:  # phiên cũ hỏng: thử phiên mới
+                sid = str(uuid.uuid4())
+                run = await self.runner(
+                    self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=False,
+                    system_prompt=CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir),
+                    time_limit_s=self.cfg.chat_limit_minutes * 60,
+                    extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
+                    log_file=self.cfg.logs_dir / "chat.jsonl")
+            if run.rate_limit:
+                self.last_rate_limit = run.rate_limit
+            self.store.kv_set("chat_session", run.session_id or sid)
+            self.store.kv_set("chat_at", str(time.time()))
+        if run.status == COMPLETED and run.result_text.strip():
+            await self.notify(run.result_text.strip())
+        elif run.status == TIMEOUT:
+            await self.notify(f"Câu này mất quá {self.cfg.chat_limit_minutes:g} phút nên Souler dừng. "
+                              "Nếu là việc lớn, hãy giao bằng /task.")
+        else:
+            await self.notify("Souler chưa trả lời được: " + (run.error or "không rõ lỗi")[:800])

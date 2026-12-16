@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Mọi dữ liệu, mật khẩu, nhật ký nằm ở D:\Souler\souler-data, ngoài repo này.
+*.env
+secrets*

@@ -1,0 +1,80 @@
+# Souler (riêng tư)
+
+Trợ lý riêng chạy trên máy ở nhà, dùng **Claude Code** làm bộ não. Bạn nhắn task từ điện thoại qua
+Telegram, Souler làm trên máy rồi báo cáo qua Telegram và Gmail.
+
+Đây là **giai đoạn 1 (lõi)** trong kế hoạch `D:\Souler\docs\Souler-rieng-tu-v1.pdf`.
+Các giai đoạn sau (deadline, thời gian biểu, quả cầu) chưa có.
+
+## Souler làm gì
+
+- `/task <dự án> <việc cần làm>`: Souler tạo nhánh git `souler/task-<số>` trong dự án, chạy Claude Code
+  tối đa **30 phút** mỗi lượt, commit phần đã làm, rồi báo **trạng thái dự án và lượt dùng** dù xong hay chưa.
+  Chưa xong thì bạn bấm **Tiếp tục** (thêm một lượt 30 phút, cùng phiên Claude) hoặc **Kết thúc**.
+- Việc rủi ro (xoá file, cài gói, push, lệnh mạng, đụng ngoài `D:\Souler`...) được **nhắn hỏi** bạn,
+  chờ tối đa **15 phút**, không trả lời thì tự từ chối.
+- Nhắn tin thường (không có `/`) là **hỏi đáp**: Claude trả lời, được tra web, không sửa file.
+- `/status`, `/projects`, `/cancel`, `/continue <số> [chỉ dẫn]`, `/end <số>`, `/help`.
+
+Souler không bao giờ tự gộp (merge) nhánh vào nhánh chính và không tự push.
+
+## Cài đặt (một lần)
+
+Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu/mật khẩu/nhật ký ở `D:\Souler\souler-data`
+(ngoài git), Python ở `D:\Souler\.tools`.
+
+1. **Tạo bot Telegram**: trong Telegram, nhắn `@BotFather` → `/newbot` → đặt tên → nhận *token*.
+2. **App Password Gmail**: bật xác minh 2 bước cho Gmail, rồi tạo App Password tại
+   <https://myaccount.google.com/apppasswords> (16 ký tự).
+3. Mở `D:\Souler\souler-data\secrets.env` và điền:
+   ```
+   TELEGRAM_BOT_TOKEN=<token từ BotFather>
+   GMAIL_ADDRESS=<gmail của bạn>
+   GMAIL_APP_PASSWORD=<16 ký tự>
+   ```
+4. Gắn tài khoản Telegram của bạn làm chủ (chỉ tài khoản này ra lệnh được):
+   ```
+   cd D:\Souler\souler
+   .venv\Scripts\souler telegram-setup
+   ```
+   rồi nhắn `/start` cho bot và gõ `y` để xác nhận.
+5. Kiểm tra: `.venv\Scripts\souler test-mail` và `.venv\Scripts\souler doctor`.
+6. Chạy: `.venv\Scripts\souler run` (có cửa sổ, Ctrl+C để dừng) hoặc `scripts\start-souler.cmd` (chạy ngầm).
+7. Tự chạy cùng Windows (tuỳ chọn):
+   `powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1 -On` (tắt: `-Off`).
+
+**Quan trọng:** máy phải bật và không ngủ thì mới nhận được task. Vào *Settings → System → Power* đặt
+*Sleep* = *Never* khi cắm sạc. Trong lúc chạy task, Souler tự giữ máy không ngủ.
+
+## Cấu hình
+
+`D:\Souler\souler-data\config.toml`: thư mục được phép (`allowed_root`), giới hạn mỗi lượt
+(`task_limit_minutes`), thời gian chờ duyệt (`approval_wait_minutes`), các dự án bị cấm giao task
+(`blocked_projects`, mặc định chặn chính Souler).
+
+## An toàn: Souler chặn và hỏi thế nào
+
+Mỗi lần Claude Code định dùng công cụ, hook `souler.hook` chạy bộ luật `souler/policy.py`:
+
+| Loại | Xử lý |
+|---|---|
+| Đọc/sửa file trong `D:\Souler` | cho phép |
+| Bất cứ thứ gì đụng tới `souler-data` (mật khẩu, câu trả lời xin phép) | luôn chặn |
+| Ghi file ngoài `D:\Souler` | chặn |
+| Đọc file ngoài `D:\Souler`, lệnh rủi ro, công cụ lạ | hỏi bạn |
+| Hẹn giờ, nhắn ra ngoài, điều khiển phiên khác | chặn |
+
+Giới hạn cần biết: bộ luật đọc nội dung lệnh để đoán rủi ro, nó là **hàng rào**, không phải hộp cát
+cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọt. Vì vậy Souler chỉ làm trên nhánh riêng
+và bạn nên xem lại thay đổi trước khi gộp.
+
+## Phát triển
+
+```
+cd D:\Souler\souler
+set UV_CACHE_DIR=D:\Souler\.tools\uv-cache
+set UV_PYTHON_INSTALL_DIR=D:\Souler\.tools\uv-python
+uv sync
+.venv\Scripts\python -m pytest -q
+```
+Test dùng Claude giả (`tests/fake_claude.py`) nên không tốn lượt dùng.

@@ -1,0 +1,219 @@
+"""Cấu hình Souler.
+
+Mọi thứ nằm trong thư mục dữ liệu (mặc định D:\\Souler\\souler-data), ngoài git:
+  config.toml   thiết lập thường (không bí mật)
+  secrets.env   token Telegram, App Password Gmail (bí mật)
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_DATA_DIR = Path(r"D:\Souler\souler-data")
+
+CONFIG_TEMPLATE = """\
+# Cấu hình Souler. Bí mật (token, mật khẩu) để trong secrets.env, không để ở đây.
+
+# Thư mục Souler được phép làm task code. Thư mục dữ liệu này luôn bị chặn.
+allowed_root = 'D:\\Souler'
+
+# Giới hạn cứng cho mỗi lượt chạy task (phút). Hết giờ: dừng, báo trạng thái + lượt dùng,
+# chỉ chạy tiếp khi chủ bảo "tiếp tục".
+task_limit_minutes = 30
+
+# Chờ chủ trả lời "yes" cho việc rủi ro bao lâu (phút). Quá giờ: từ chối.
+approval_wait_minutes = 15
+
+# Giới hạn cho một câu hỏi đáp thường (phút).
+chat_limit_minutes = 5
+
+# Chat ID Telegram của chủ. Chạy `souler telegram-setup` để tự điền.
+owner_chat_id = 0
+
+# Địa chỉ nhận mail báo cáo (để trống = gửi về chính GMAIL_ADDRESS).
+mail_to = ''
+
+# Model cho Claude Code (để trống = mặc định của Claude Code).
+model = ''
+
+# Các dự án không được giao task (tên thư mục con của allowed_root).
+blocked_projects = ['souler', 'souler-data', '.tools']
+"""
+
+SECRETS_TEMPLATE = """\
+# Bí mật của Souler. File này nằm ngoài git, đừng chia sẻ.
+TELEGRAM_BOT_TOKEN=
+GMAIL_ADDRESS=
+GMAIL_APP_PASSWORD=
+"""
+
+
+def norm(p: str | os.PathLike) -> str:
+    """Đường dẫn tuyệt đối, chuẩn hoá chữ hoa/thường để so sánh trên Windows."""
+    return os.path.normcase(os.path.abspath(os.fspath(p)))
+
+
+def is_within(child: str | os.PathLike, parent: str | os.PathLike) -> bool:
+    c, p = norm(child), norm(parent)
+    return c == p or c.startswith(p.rstrip("\\/") + os.sep)
+
+
+@dataclass
+class Config:
+    data_dir: Path = DEFAULT_DATA_DIR
+    allowed_root: Path = Path(r"D:\Souler")
+    task_limit_minutes: float = 30
+    approval_wait_minutes: float = 15
+    chat_limit_minutes: float = 5
+    owner_chat_id: int = 0
+    mail_to: str = ""
+    model: str = ""
+    blocked_projects: list[str] = field(default_factory=lambda: ["souler", "souler-data", ".tools"])
+    telegram_token: str = ""
+    gmail_address: str = ""
+    gmail_app_password: str = ""
+    # Lệnh gọi Claude Code. Để None thì tự tìm claude.exe (test có thể thay bằng Claude giả).
+    claude_cmd: list[str] | None = None
+
+    # -- đường dẫn dẫn xuất ------------------------------------------------
+    @property
+    def config_file(self) -> Path:
+        return self.data_dir / "config.toml"
+
+    @property
+    def secrets_file(self) -> Path:
+        return self.data_dir / "secrets.env"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def approvals_dir(self) -> Path:
+        return self.data_dir / "approvals"
+
+    @property
+    def db_file(self) -> Path:
+        return self.data_dir / "souler.db"
+
+    @property
+    def claude_settings_file(self) -> Path:
+        return self.data_dir / "claude-settings.json"
+
+    @property
+    def mail_recipient(self) -> str:
+        return self.mail_to or self.gmail_address
+
+    @property
+    def mail_ready(self) -> bool:
+        return bool(self.gmail_address and self.gmail_app_password and self.mail_recipient)
+
+    def ensure_dirs(self) -> None:
+        for d in (self.data_dir, self.logs_dir, self.approvals_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+
+def _read_env(path: Path) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not path.exists():
+        return out
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def data_dir_from_env() -> Path:
+    return Path(os.environ.get("SOULER_DATA") or DEFAULT_DATA_DIR)
+
+
+def load_config(data_dir: Path | None = None) -> Config:
+    data_dir = Path(data_dir or data_dir_from_env())
+    cfg = Config(data_dir=data_dir)
+    if cfg.config_file.exists():
+        raw = tomllib.loads(cfg.config_file.read_text(encoding="utf-8"))
+        if "allowed_root" in raw:
+            cfg.allowed_root = Path(raw["allowed_root"])
+        for key in ("task_limit_minutes", "approval_wait_minutes", "chat_limit_minutes"):
+            if key in raw:
+                setattr(cfg, key, float(raw[key]))
+        cfg.owner_chat_id = int(raw.get("owner_chat_id", 0) or 0)
+        cfg.mail_to = str(raw.get("mail_to", "") or "")
+        cfg.model = str(raw.get("model", "") or "")
+        if "blocked_projects" in raw:
+            cfg.blocked_projects = [str(x) for x in raw["blocked_projects"]]
+    env = _read_env(cfg.secrets_file)
+    cfg.telegram_token = env.get("TELEGRAM_BOT_TOKEN", "")
+    cfg.gmail_address = env.get("GMAIL_ADDRESS", "")
+    cfg.gmail_app_password = env.get("GMAIL_APP_PASSWORD", "").replace(" ", "")
+    return cfg
+
+
+def write_templates(data_dir: Path) -> list[Path]:
+    """Tạo config.toml và secrets.env mẫu nếu chưa có. Trả về các file đã tạo."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    created = []
+    for name, body in (("config.toml", CONFIG_TEMPLATE), ("secrets.env", SECRETS_TEMPLATE)):
+        f = data_dir / name
+        if not f.exists():
+            f.write_text(body, encoding="utf-8")
+            created.append(f)
+    return created
+
+
+def set_config_value(cfg: Config, key: str, value_toml: str) -> None:
+    """Ghi đè một dòng `key = ...` trong config.toml (giữ nguyên các dòng khác)."""
+    lines = cfg.config_file.read_text(encoding="utf-8").splitlines()
+    done = False
+    for i, line in enumerate(lines):
+        if line.split("=", 1)[0].strip() == key and not line.lstrip().startswith("#"):
+            lines[i] = f"{key} = {value_toml}"
+            done = True
+    if not done:
+        lines.append(f"{key} = {value_toml}")
+    cfg.config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def find_claude_exe() -> Path | None:
+    """Tìm claude.exe thật (không đi qua claude.cmd để tránh lỗi chèn lệnh của cmd.exe)."""
+    shim = shutil.which("claude")
+    candidates: list[Path] = []
+    if shim:
+        base = Path(shim).parent
+        candidates.append(base / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe")
+        if shim.lower().endswith(".exe"):
+            candidates.append(Path(shim))
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "npm" / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe")
+    for c in candidates:
+        if c.is_file():
+            return c
+    return None
+
+
+def claude_command(cfg: Config) -> list[str]:
+    if cfg.claude_cmd:
+        return list(cfg.claude_cmd)
+    exe = find_claude_exe()
+    if not exe:
+        raise RuntimeError("Không tìm thấy claude.exe. Hãy cài Claude Code và đăng nhập.")
+    return [str(exe)]
+
+
+def hook_python() -> str:
+    """Python dùng để chạy hook: chính Python đang chạy Souler (trong .venv trên ổ D).
+
+    Hook cần stdout, nên nếu Souler chạy ngầm bằng pythonw.exe thì đổi sang python.exe.
+    """
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").is_file():
+        exe = exe.parent / "python.exe"
+    return str(exe)
