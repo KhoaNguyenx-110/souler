@@ -64,6 +64,17 @@ Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu/mật kh
 **Quan trọng:** máy phải bật và không ngủ thì mới nhận được task. Vào *Settings → System → Power* đặt
 *Sleep* = *Never* khi cắm sạc. Trong lúc chạy task, Souler tự giữ máy không ngủ.
 
+## Model và nhãn tin nhắn
+
+- `/task` (sửa code trên máy) dùng `model` (mặc định `opus` = Opus mới nhất).
+- Hỏi đáp, hiểu/sửa deadline dùng `chat_model` (mặc định `sonnet`), tiết kiệm lượt dùng hơn.
+- `/usage` dùng `haiku` (một câu siêu nhỏ chỉ để lấy số liệu hạn mức).
+- Mỗi tin trên Telegram có nhãn ở dòng đầu: `🧠 Opus 5.5`, `🧠 Sonnet 5.5`... khi có dùng Claude
+  (tốn lượt dùng), `⚙️ Souler` khi Souler tự xử lý (không tốn lượt).
+- Tên `opus`/`sonnet`/`haiku` luôn trỏ tới bản mới nhất mà Claude Code đang cài hỗ trợ. Souler gọi
+  Claude Code cài qua npm (không phải bản trong VS Code); cập nhật nó để có model mới:
+  `npm install -g @anthropic-ai/claude-code`.
+
 ## Cấu hình
 
 `D:\Souler\souler-data\config.toml`: thư mục được phép (`allowed_root`), giới hạn mỗi lượt

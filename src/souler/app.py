@@ -19,7 +19,8 @@ from .deadlines import DeadlineService, parse_tag
 from .timeplan import fmt_offset, parse_offset
 from .mailer import send_mail
 from .power import keep_awake
-from .report import CHAT_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT, build_report, fmt_duration, fmt_rate_limit
+from .report import (CHAT_SYSTEM_PROMPT, SOULER_LABEL, TASK_SYSTEM_PROMPT, build_report, fmt_duration,
+                     fmt_rate_limit, model_label)
 from .store import (CANCELLED as T_CANCELLED, DONE, FAILED, FINISHED, QUEUED, RUNNING, STATUS_VI,
                     WAIT_CONTINUE, Store, Task)
 from .telegram import TelegramError, buttons
@@ -139,10 +140,12 @@ class Souler:
         for t in self.store.by_status(QUEUED):
             self.queue.put_nowait(Job(t.id, resume=t.runs > 0))
 
-    async def notify(self, text: str, markup: dict | None = None) -> int | None:
+    async def notify(self, text: str, markup: dict | None = None, *, by: str | None = None) -> int | None:
+        """Gửi tin cho chủ. Dòng đầu là nhãn: '🧠 <model>' nếu có dùng Claude, '⚙️ Souler' nếu không."""
         if not self.cfg.owner_chat_id:
             log.warning("Chưa có owner_chat_id, không gửi được: %s", text[:80])
             return None
+        text = f"{by or SOULER_LABEL}\n{text}"
         try:
             return await self.tg.send(self.cfg.owner_chat_id, text, markup)
         except TelegramError as e:
@@ -260,10 +263,12 @@ class Souler:
             system_prompt="", time_limit_s=90, model="haiku", persist_session=False,
             extra_env={"SOULER_TASK_ID": "usage", "SOULER_MODE": "chat"})
         self.remember_rate(run)
+        by = model_label(run.model, "haiku")
         if run.rate_limit:
-            await self.notify(fmt_rate_limit(run.rate_limit, self.last_rate_at))
+            await self.notify(fmt_rate_limit(run.rate_limit, self.last_rate_at), by=by)
         else:
-            await self.notify("Chưa lấy được số liệu hạn mức: " + (run.error or "Claude Code không gửi kèm.")[:300])
+            await self.notify("Chưa lấy được số liệu hạn mức: " + (run.error or "Claude Code không gửi kèm.")[:300],
+                              by=by)
 
     def _spawn(self, coro) -> asyncio.Task:
         """Chạy việc tốn thời gian (gọi Claude) ở nền để không chặn việc đọc tin nhắn."""
@@ -391,7 +396,7 @@ class Souler:
                 verdict = "Yêu cầu đã hết hạn (đã tự từ chối)"
             await self.tg.answer_callback(cq["id"], verdict)
             if chat_id and msg_id:
-                await self.tg.edit(chat_id, msg_id, f"{desc}\n\n→ {verdict}")
+                await self.tg.edit(chat_id, msg_id, f"{SOULER_LABEL}\n{desc}\n\n→ {verdict}")
         elif kind == "cf":
             token, _, yn = rest.partition(":")
             item = self.confirms.pop(token, None)
@@ -452,7 +457,7 @@ class Souler:
             if rid not in pending:
                 mid, desc = self.approval_msgs.pop(rid)
                 if rid not in self.answered and mid and self.cfg.owner_chat_id:
-                    await self.tg.edit(self.cfg.owner_chat_id, mid, f"{desc}\n\n→ Hết giờ, đã tự từ chối.")
+                    await self.tg.edit(self.cfg.owner_chat_id, mid, f"{SOULER_LABEL}\n{desc}\n\n→ Hết giờ, đã tự từ chối.")
                 self.answered.discard(rid)
 
     # ------------------------------------------------------------------ chạy task
@@ -551,7 +556,7 @@ class Souler:
         self.store.update(task, status=status, last_report=rep.full)
 
         markup = None if rep.finished else buttons([("Tiếp tục", f"ct:{task.id}"), ("Kết thúc", f"end:{task.id}")])
-        await self.notify(rep.short, markup)
+        await self.notify(rep.short, markup, by=model_label(run.model, self.cfg.model))
         await self.send_mail_report(f"[Souler] {rep.headline}", rep.full)
 
     async def send_mail_report(self, subject: str, body: str) -> None:
@@ -601,24 +606,25 @@ class Souler:
                 self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=resume,
                 system_prompt=system, time_limit_s=self.cfg.chat_limit_minutes * 60,
                 extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
-                log_file=self.cfg.logs_dir / "chat.jsonl")
+                log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None)
             if resume and run.status != COMPLETED:  # phiên cũ hỏng: thử phiên mới
                 sid = str(uuid.uuid4())
                 run = await self.runner(
                     self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=False,
                     system_prompt=system, time_limit_s=self.cfg.chat_limit_minutes * 60,
                     extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
-                    log_file=self.cfg.logs_dir / "chat.jsonl")
+                    log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None)
             self.remember_rate(run)
             self.store.kv_set("chat_session", run.session_id or sid)
             self.store.kv_set("chat_at", str(time.time()))
+        by = model_label(run.model, self.cfg.chat_model)
         proposal = parse_tag(run.result_text, self.deadlines.tz) if run.status == COMPLETED else None
         if proposal:
-            await self.deadlines.propose(proposal)
+            await self.deadlines.propose(proposal, by=by)
         elif run.status == COMPLETED and run.result_text.strip():
-            await self.notify(run.result_text.strip())
+            await self.notify(run.result_text.strip(), by=by)
         elif run.status == TIMEOUT:
             await self.notify(f"Câu này mất quá {self.cfg.chat_limit_minutes:g} phút nên Souler dừng. "
-                              "Nếu là việc lớn, hãy giao bằng /task.")
+                              "Nếu là việc lớn, hãy giao bằng /task.", by=by)
         else:
-            await self.notify("Souler chưa trả lời được: " + (run.error or "không rõ lỗi")[:800])
+            await self.notify("Souler chưa trả lời được: " + (run.error or "không rõ lỗi")[:800], by=by)

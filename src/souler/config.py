@@ -38,8 +38,10 @@ owner_chat_id = 0
 # Địa chỉ nhận mail báo cáo (để trống = gửi về chính GMAIL_ADDRESS).
 mail_to = ''
 
-# Model cho Claude Code (để trống = mặc định của Claude Code).
-model = ''
+# Model cho task code (/task). 'opus' = Opus mới nhất mà Claude Code đang cài hỗ trợ.
+model = 'opus'
+# Model cho hỏi đáp và hiểu deadline (không sửa gì trên máy): nhẹ hơn, tiết kiệm lượt dùng.
+chat_model = 'sonnet'
 
 # Các dự án không được giao task (tên thư mục con của allowed_root).
 blocked_projects = ['souler', 'souler-data', '.tools']
@@ -82,7 +84,8 @@ class Config:
     chat_limit_minutes: float = 5
     owner_chat_id: int = 0
     mail_to: str = ""
-    model: str = ""
+    model: str = "opus"        # task code
+    chat_model: str = "sonnet"  # hỏi đáp, deadline
     blocked_projects: list[str] = field(default_factory=lambda: ["souler", "souler-data", ".tools"])
     telegram_token: str = ""
     gmail_address: str = ""
@@ -173,7 +176,10 @@ def load_config(data_dir: Path | None = None) -> Config:
                 setattr(cfg, key, float(raw[key]))
         cfg.owner_chat_id = int(raw.get("owner_chat_id", 0) or 0)
         cfg.mail_to = str(raw.get("mail_to", "") or "")
-        cfg.model = str(raw.get("model", "") or "")
+        if "model" in raw:
+            cfg.model = str(raw["model"] or "")
+        if "chat_model" in raw:
+            cfg.chat_model = str(raw["chat_model"] or "")
         if "blocked_projects" in raw:
             cfg.blocked_projects = [str(x) for x in raw["blocked_projects"]]
         for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time"):

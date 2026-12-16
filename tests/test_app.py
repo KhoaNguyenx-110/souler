@@ -88,6 +88,10 @@ def test_full_task_done(app, repo, monkeypatch):
     assert git(repo, "status", "--porcelain") == ""
     last_text, last_markup = app.tg.sent[-1][1], app.tg.sent[-1][2]
     assert "XONG" in last_text and last_markup is None  # xong thì không hỏi tiếp tục
+    assert last_text.startswith("🧠 fake-model\n")  # nhãn model của lượt chạy
+    import json
+    sent = json.loads((repo / "fake-args.json").read_text(encoding="utf-8"))
+    assert sent["args"][sent["args"].index("--model") + 1] == "opus"  # task code dùng Opus
     assert "Hạn mức gói Claude" in last_text
     subject, body = app.mails[-1]
     assert "Task #1: XONG" in subject

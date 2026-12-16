@@ -127,33 +127,36 @@ class DeadlineService:
         lines.append("+ có trong bản tin 7:00 của ngày liền trước hạn.")
         return "\n".join(lines)
 
-    async def propose(self, p: Proposal) -> None:
+    async def propose(self, p: Proposal, by: str | None = None) -> None:
         token = secrets.token_hex(4)
         self.proposals[token] = p
         await self.app.notify(self.proposal_text(p), buttons(
-            [("Lưu", f"dl:save:{token}"), ("Sửa", f"dl:edit:{token}"), ("Bỏ", f"dl:drop:{token}")]))
+            [("Lưu", f"dl:save:{token}"), ("Sửa", f"dl:edit:{token}"), ("Bỏ", f"dl:drop:{token}")]), by=by)
 
-    async def ask_claude(self, prompt: str) -> tuple[Proposal | None, str]:
-        from .report import CHAT_SYSTEM_PROMPT
+    async def ask_claude(self, prompt: str) -> tuple[Proposal | None, str, str]:
+        """Nhờ Claude (model nhẹ) hiểu deadline. Trả về (đề xuất, văn bản gốc, nhãn model)."""
+        from .report import CHAT_SYSTEM_PROMPT, model_label
 
         run = await self.app.runner(
             self.cfg, prompt, cwd=self.cfg.allowed_root, session_id=str(uuid.uuid4()), resume=False,
             system_prompt=CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir) + "\n" + self.rules(),
             time_limit_s=self.cfg.chat_limit_minutes * 60,
             extra_env={"SOULER_TASK_ID": "deadline", "SOULER_MODE": "chat"},
-            log_file=self.cfg.logs_dir / "chat.jsonl")
-        return parse_tag(run.result_text, self.tz), run.result_text or run.error
+            log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None)
+        self.app.remember_rate(run)
+        return parse_tag(run.result_text, self.tz), run.result_text or run.error, \
+            model_label(run.model, self.cfg.chat_model)
 
     async def command(self, text: str) -> None:
         if not text:
             await self.app.notify("Ví dụ: /deadline Thứ 6 tuần sau 17h nộp báo cáo môn X")
             return
-        p, raw = await self.ask_claude(PARSE_PROMPT.format(text=text))
+        p, raw, by = await self.ask_claude(PARSE_PROMPT.format(text=text))
         if p is None:
             await self.app.notify("Mình chưa hiểu được ngày giờ trong câu này. Bạn ghi rõ hơn giúp mình, "
-                                  "ví dụ: /deadline 17h ngày 20/12 nộp báo cáo X")
+                                  "ví dụ: /deadline 17h ngày 20/12 nộp báo cáo X", by=by)
             return
-        await self.propose(p)
+        await self.propose(p, by=by)
 
     async def edit_text(self, text: str) -> None:
         token, self.editing = self.editing, None
@@ -161,14 +164,15 @@ class DeadlineService:
         if not old:
             await self.app.notify("Đề xuất cũ đã hết hiệu lực, bạn gửi lại deadline nhé.")
             return
-        p, _ = await self.ask_claude(EDIT_PROMPT.format(proposal=old.as_json(), text=text))
+        p, _, by = await self.ask_claude(EDIT_PROMPT.format(proposal=old.as_json(), text=text))
         if p is None:
             self.editing = token
-            await self.app.notify("Mình chưa hiểu phần sửa. Bạn nói lại cụ thể hơn, ví dụ: \"đổi sang 17h ngày 20/12\".")
+            await self.app.notify("Mình chưa hiểu phần sửa. Bạn nói lại cụ thể hơn, ví dụ: \"đổi sang 17h ngày 20/12\".",
+                                  by=by)
             return
         p.existing_id = old.existing_id
         self.proposals.pop(token, None)
-        await self.propose(p)
+        await self.propose(p, by=by)
 
     async def start_change(self, did: int, text: str) -> None:
         dl = self.store.get_deadline(did)
@@ -182,12 +186,12 @@ class DeadlineService:
             self.editing = token
             await self.app.notify(f"Bạn muốn sửa gì cho \"{dl.title}\"? Nhắn phần cần sửa.")
             return
-        p, _ = await self.ask_claude(EDIT_PROMPT.format(proposal=base.as_json(), text=text))
+        p, _, by = await self.ask_claude(EDIT_PROMPT.format(proposal=base.as_json(), text=text))
         if p is None:
-            await self.app.notify("Mình chưa hiểu phần sửa, bạn nói cụ thể hơn giúp mình.")
+            await self.app.notify("Mình chưa hiểu phần sửa, bạn nói cụ thể hơn giúp mình.", by=by)
             return
         p.existing_id = dl.id
-        await self.propose(p)
+        await self.propose(p, by=by)
 
     async def on_callback(self, action: str, arg: str, chat_id: int | None, msg_id: int | None, msg_text: str) -> None:
         if action == "done":

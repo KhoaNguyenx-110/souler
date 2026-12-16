@@ -46,7 +46,7 @@ def setup(cfg):
     prompts = []
 
     async def runner(c, prompt, **kw):
-        prompts.append((prompt, kw.get("system_prompt", "")))
+        prompts.append((prompt, kw.get("system_prompt", ""), kw.get("model")))
         return RunResult(status=COMPLETED, result_text=replies.pop(0) if replies else "ok")
 
     clock = Clock(datetime(2026, 12, 12, 10, 0, tzinfo=TZ))
@@ -92,6 +92,7 @@ def test_natural_message_becomes_confirmed_deadline(setup):
     replies.append(tag("Nộp báo cáo X", "2026-12-17T00:00", "12h AM ngày 17/12 = 00:00 ngày 17/12"))
     say(app, "12h AM ngày 17/12 nộp báo cáo X")
     assert "Current local time: 2026-12-12 10:00" in prompts[-1][1]  # Claude biết giờ hiện tại
+    assert prompts[-1][2] == "sonnet"  # hỏi đáp/deadline dùng model nhẹ
     text = last(app)[1]
     assert "Nộp báo cáo X" in text and "nửa đêm giữa Thứ Tư 16/12 và Thứ Năm 17/12" in text
     assert "22:30 Thứ Bảy 12/12: trước 4 ngày (dời sớm khỏi giờ ngủ)" in text
@@ -124,7 +125,9 @@ def test_plain_question_is_answered_normally(setup):
     app, replies, *_ = setup
     replies.append("Git branch là một nhánh phát triển.")
     say(app, "git branch là gì")
-    assert last(app)[1] == "Git branch là một nhánh phát triển."
+    assert last(app)[1] == "🧠 Sonnet\nGit branch là một nhánh phát triển."  # nhãn model ở đầu tin
+    say(app, "/deadlines")
+    assert last(app)[1].startswith("⚙️ Souler\n")  # Souler tự xử lý, không tốn lượt dùng
 
 
 def save_deadline(app, replies, title, due):

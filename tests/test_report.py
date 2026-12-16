@@ -1,4 +1,13 @@
-from souler.report import claude_says_done, fmt_duration, fmt_rate_limit, fmt_tokens
+from souler.report import claude_says_done, fmt_duration, fmt_rate_limit, fmt_tokens, model_label, model_name
+
+
+def test_model_names():
+    assert model_name("claude-opus-5-5") == "Opus 5.5"
+    assert model_name("claude-sonnet-5-5") == "Sonnet 5.5"
+    assert model_name("claude-haiku-4-5-20251001") == "Haiku 4.5"
+    assert model_name("claude-opus-4-8") == "Opus 4.8"
+    assert model_name("", "sonnet") == "Sonnet"
+    assert model_label("claude-opus-5-5") == "🧠 Opus 5.5"
 
 
 def test_status_line():
