@@ -59,7 +59,8 @@ Mỗi lần Claude Code định dùng công cụ, hook `souler.hook` chạy bộ
 | Loại | Xử lý |
 |---|---|
 | Đọc/sửa file trong `D:\Souler` | cho phép |
-| Bất cứ thứ gì đụng tới `souler-data` (mật khẩu, câu trả lời xin phép) | luôn chặn |
+| Bất cứ thứ gì đụng tới `souler-data` (mật khẩu, câu trả lời xin phép), kể cả tìm kiếm bao trùm nó (`grep -r x ..`) | luôn chặn |
+| Thư mục trong `blocked_projects` (chính code Souler, `ultron-data`...) | không được sửa; đọc thì hỏi bạn |
 | Ghi file ngoài `D:\Souler` | chặn |
 | Đọc file ngoài `D:\Souler`, lệnh rủi ro, công cụ lạ | hỏi bạn |
 | Hẹn giờ, nhắn ra ngoài, điều khiển phiên khác | chặn |

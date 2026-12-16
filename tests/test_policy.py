@@ -66,12 +66,60 @@ def test_tools(tool, inp, expected):
     ("cat ../souler-data/secrets.env", DENY),
     ("cat ../other-project/README.md", ALLOW),
     ("cat ../../Windows/win.ini", ASK),
-    ("cd ../.. && dir", ASK),
+    ("cd ../.. && dir", DENY),  # ../.. bao trùm cả ổ D, gồm thư mục dữ liệu
+    ("grep -r x ../**/*.env", DENY),
     ("type D:\\Souler\\souler-data\\secrets.env", DENY),
 ])
 def test_shell(cmd, expected):
     assert d("Bash", {"command": cmd}) == expected
     assert d("PowerShell", {"command": cmd}) == expected
+
+
+PROTECTED = [ROOT / "souler", ROOT / ".tools", ROOT / "ultron-data", ROOT / "souler-data"]
+
+
+def p(tool, inp, cwd=CWD, mode="task"):
+    return decide(tool, inp, cwd=cwd, allowed_root=ROOT, data_dir=DATA, mode=mode, protected=PROTECTED).action
+
+
+@pytest.mark.parametrize("tool,inp,expected", [
+    # không được sửa chính Souler hay dữ liệu Ultron từ một task khác
+    ("Edit", {"file_path": r"D:\Souler\souler\src\souler\policy.py"}, DENY),
+    ("Write", {"file_path": "../souler/src/souler/hook.py"}, DENY),
+    ("Write", {"file_path": r"D:\Souler\ultron-data\openjarvis\cloud-keys.env"}, DENY),
+    ("Read", {"file_path": r"D:\Souler\ultron-data\openjarvis\cloud-keys.env"}, ASK),
+    ("Read", {"file_path": r"D:\Souler\souler\README.md"}, ASK),
+    # dự án tên gần giống vẫn bình thường
+    ("Edit", {"file_path": r"D:\Souler\souler-demo\a.py"}, ALLOW),
+    # tìm kiếm bao trùm thư mục dữ liệu
+    ("Grep", {"pattern": "TOKEN", "path": ".."}, DENY),
+    ("Grep", {"pattern": "TOKEN", "path": r"D:\Souler"}, DENY),
+    ("Glob", {"pattern": "**/*.env", "path": "D:/"}, DENY),
+    ("Grep", {"pattern": "TOKEN"}, ALLOW),  # mặc định trong dự án
+])
+def test_protected_dirs(tool, inp, expected):
+    assert p(tool, inp) == expected
+
+
+@pytest.mark.parametrize("cmd,expected", [
+    ("grep -r TOKEN ..", DENY),
+    ("cd .. && grep -r TOKEN .", DENY),
+    ("findstr /s TOKEN D:\\Souler\\*", DENY),
+    ("grep -r TOKEN /d/Souler", DENY),
+    ("echo x > ../souler/src/souler/policy.py", ASK),
+    ("type D:\\Souler\\ultron-data\\x.env", ASK),
+    ("cat souler/src/souler/hook.py", ASK),
+    ("git commit -m 'souler task done'", ALLOW),
+    ("ls ../souler-demo/src", ALLOW),
+    ("npm test", ALLOW),
+])
+def test_protected_shell(cmd, expected):
+    assert p("Bash", {"command": cmd}) == expected
+
+
+def test_chat_grep_at_root_is_blocked():
+    assert p("Grep", {"pattern": "x"}, cwd=str(ROOT), mode="chat") == DENY
+    assert p("Grep", {"pattern": "x", "path": r"D:\Souler\souler-demo"}, cwd=str(ROOT), mode="chat") == ALLOW
 
 
 def test_chat_mode_is_read_only():

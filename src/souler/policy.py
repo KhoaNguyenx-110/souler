@@ -110,10 +110,56 @@ def _shell_paths_outside(cmd: str, root: Path, cwd: str = "") -> list[str]:
     return outside
 
 
+def _shell_paths_in(cmd: str, dirs: list[Path], cwd: str = "") -> list[str]:
+    """Các đường dẫn trong lệnh rơi vào một trong `dirs` (tuyệt đối, ../ hoặc gọi tên thư mục)."""
+    hits = []
+    if cwd:
+        for m in _DOTDOT_RE.finditer(cmd):
+            p = Path(cwd) / m.group(0)
+            if any(is_within(p, d) for d in dirs):
+                hits.append(m.group(0))
+    for m in _ABS_PATH_RE.finditer(cmd):
+        token = m.group(0)
+        p = token if m.group(1) else _msys_to_win(m.group(2), token[3:])
+        if any(is_within(p, d) for d in dirs):
+            hits.append(token)
+    for d in dirs:  # "souler/src", "ultron-data\x": gọi thẳng tên thư mục kèm dấu gạch
+        if re.search(r"(?:^|[\s\"'`=(\\/])" + re.escape(d.name) + r"[\\/]", cmd, re.IGNORECASE):
+            hits.append(d.name)
+    return hits
+
+
+def _shell_paths_covering(cmd: str, dirs: list[Path], cwd: str = "") -> list[str]:
+    """Đường dẫn trong lệnh là thư mục CHA của một trong `dirs` (ví dụ `grep -r x ..` quét cả D:\\Souler)."""
+    hits = []
+    cands = []
+    if cwd:
+        cands += [(m.group(0), Path(cwd) / m.group(0)) for m in _DOTDOT_RE.finditer(cmd)]
+    for m in _ABS_PATH_RE.finditer(cmd):
+        token = m.group(0)
+        cands.append((token, Path(token if m.group(1) else _msys_to_win(m.group(2), token[3:]))))
+    for token, p in cands:
+        # D:\Souler\*  hay  ../**/*.env : bỏ phần ký tự đại diện, xét thư mục gốc của mẫu
+        parts = []
+        for part in p.parts:
+            if any(c in part for c in "*?["):
+                break
+            parts.append(part)
+        base = Path(*parts) if parts else p
+        if any(is_within(d, base) for d in dirs):
+            hits.append(token)
+    return hits
+
+
 def decide(tool_name: str, tool_input: dict, *, cwd: str, allowed_root: Path, data_dir: Path,
-           mode: str = "task") -> Decision:
-    """Quyết định cho một lần dùng công cụ. mode: "task" (làm task code) hoặc "chat" (hỏi đáp)."""
+           mode: str = "task", protected: list[Path] | tuple[Path, ...] = ()) -> Decision:
+    """Quyết định cho một lần dùng công cụ. mode: "task" (làm task code) hoặc "chat" (hỏi đáp).
+
+    protected: các thư mục bị chặn giao task (chính code Souler, dữ liệu Ultron...): không được ghi,
+    đọc thì phải hỏi chủ, vì sửa chúng có thể vô hiệu hoá chính lớp bảo vệ này.
+    """
     tool_input = tool_input or {}
+    protected = [p for p in protected if not is_within(p, data_dir)]
 
     if tool_name in DENY_TOOLS:
         return Decision(DENY, f"Công cụ {tool_name} bị tắt khi Souler chạy từ xa.")
@@ -133,6 +179,15 @@ def decide(tool_name: str, tool_input: dict, *, cwd: str, allowed_root: Path, da
         target = _resolve(raw, cwd) if raw else cwd
         if is_within(target, data_dir):
             return Decision(DENY, "Thư mục dữ liệu của Souler bị cấm truy cập.")
+        if tool_name in {"Grep", "Glob", "LS"} and (is_within(data_dir, target)
+                                                    or any(is_within(p, target) for p in protected)):
+            return Decision(DENY, f"Tìm kiếm trong {target} sẽ quét cả thư mục dữ liệu/được bảo vệ. "
+                                  "Hãy tìm trong một thư mục dự án cụ thể.")
+        guarded = next((p for p in protected if is_within(target, p)), None)
+        if guarded is not None:
+            if tool_name in WRITE_TOOLS:
+                return Decision(DENY, f"Thư mục {guarded.name} được bảo vệ, không được sửa từ task.")
+            return Decision(ASK, f"đọc thư mục được bảo vệ {guarded.name}: {target}")
         if tool_name in READ_TOOLS:
             if is_within(target, allowed_root):
                 return Decision(ALLOW, "đọc trong thư mục được phép")
@@ -153,12 +208,19 @@ def decide(tool_name: str, tool_input: dict, *, cwd: str, allowed_root: Path, da
                         str(data_dir).lower().replace("\\", "/")}
         if any(m and m in low for m in data_markers):
             return Decision(DENY, "Lệnh nhắc tới thư mục dữ liệu của Souler: bị cấm.")
+        covering = _shell_paths_covering(cmd, [data_dir], cwd)
+        if covering:
+            return Decision(DENY, f"Đường dẫn {covering[0]} bao trùm thư mục dữ liệu của Souler "
+                                  "(ví dụ tìm kiếm cả thư mục cha): bị cấm. Hãy làm trong thư mục dự án.")
         reasons = [why for rx, why in _RISKY_SHELL_RE if rx.search(cmd)]
         outside = _shell_paths_outside(cmd, allowed_root, cwd)
         if outside:
             reasons.append("đụng tới đường dẫn ngoài thư mục được phép: " + ", ".join(outside[:3]))
         if _HOME_RE.search(cmd):
             reasons.append("đụng tới thư mục người dùng/biến môi trường")
+        guarded = _shell_paths_in(cmd, protected, cwd)
+        if guarded:
+            reasons.append("đụng tới thư mục được bảo vệ: " + ", ".join(dict.fromkeys(guarded)))
         if reasons:
             # bỏ trùng, giữ thứ tự
             seen, uniq = set(), []

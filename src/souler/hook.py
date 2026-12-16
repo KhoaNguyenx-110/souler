@@ -36,8 +36,9 @@ def main() -> int:
         tool_input = data.get("tool_input") or {}
         cwd = str(data.get("cwd") or os.getcwd())
         mode = os.environ.get("SOULER_MODE", "task")
+        protected = [cfg.allowed_root / name for name in cfg.blocked_projects]
         d = policy.decide(tool, tool_input, cwd=cwd, allowed_root=cfg.allowed_root,
-                          data_dir=cfg.data_dir, mode=mode)
+                          data_dir=cfg.data_dir, mode=mode, protected=protected)
         if d.action == policy.ALLOW:
             _out("allow", f"Souler: {d.reason}")
         elif d.action == policy.DENY:
