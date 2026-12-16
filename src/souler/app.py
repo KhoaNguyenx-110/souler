@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 import time
@@ -33,6 +34,7 @@ Souler đây. Các lệnh:
    Ví dụ: /task my-app Thêm nút đăng xuất vào trang cài đặt, chạy npm test phải pass
 /projects  Danh sách dự án
 /status    Đang làm gì, hàng chờ, hạn mức
+/usage     Hạn mức gói Claude mới nhất (% đã dùng khung 5 giờ, 7 ngày)
 /cancel    Huỷ task đang chạy (phần đã làm vẫn được commit)
 /continue <số task> [chỉ dẫn thêm]   Chạy tiếp thêm một lượt {limit:g} phút
 /end <số task>   Kết thúc task đang chờ tiếp tục
@@ -54,6 +56,7 @@ COMMANDS = [
     ("task", "Giao task code: /task <dự án> <việc>"),
     ("projects", "Danh sách dự án"),
     ("status", "Đang làm gì, hàng chờ, hạn mức"),
+    ("usage", "Hạn mức gói Claude (% đã dùng)"),
     ("cancel", "Huỷ task đang chạy"),
     ("continue", "Chạy tiếp task: /continue <số> [chỉ dẫn]"),
     ("end", "Kết thúc task: /end <số>"),
@@ -94,6 +97,13 @@ class Souler:
         self.confirms: dict[str, dict] = {}  # token -> việc chờ xác nhận
         self.chat_lock = asyncio.Lock()
         self.last_rate_limit: dict | None = None
+        self.last_rate_at: float | None = None
+        try:  # số liệu hạn mức gần nhất, giữ qua các lần khởi động lại
+            saved = json.loads(store.kv_get("rate_limit", "") or "null")
+            if saved:
+                self.last_rate_limit, self.last_rate_at = saved["info"], saved["at"]
+        except (ValueError, KeyError, TypeError):
+            pass
         self._bg: set[asyncio.Task] = set()
         self.deadlines = DeadlineService(self, clock=clock, calendar=calendar)
 
@@ -226,6 +236,8 @@ class Souler:
             await self.new_task(project.strip(), prompt.strip())
         elif cmd == "/status":
             await self.notify(self.status_text())
+        elif cmd == "/usage":
+            self._spawn(self.usage())
         elif cmd == "/cancel":
             await self.cancel_current()
         elif cmd == "/continue":
@@ -235,6 +247,23 @@ class Souler:
             await self.end_task(rest)
         else:
             await self.notify("Lệnh không rõ. Gửi /help để xem các lệnh.")
+
+    def remember_rate(self, run: RunResult) -> None:
+        if run.rate_limit:
+            self.last_rate_limit, self.last_rate_at = run.rate_limit, time.time()
+            self.store.kv_set("rate_limit", json.dumps({"info": run.rate_limit, "at": self.last_rate_at}))
+
+    async def usage(self) -> None:
+        """Lấy số liệu hạn mức mới nhất bằng một câu siêu nhỏ (model Haiku, không lưu phiên)."""
+        run = await self.runner(
+            self.cfg, "Reply with exactly: ok", cwd=self.cfg.allowed_root, session_id=str(uuid.uuid4()),
+            system_prompt="", time_limit_s=90, model="haiku", persist_session=False,
+            extra_env={"SOULER_TASK_ID": "usage", "SOULER_MODE": "chat"})
+        self.remember_rate(run)
+        if run.rate_limit:
+            await self.notify(fmt_rate_limit(run.rate_limit, self.last_rate_at))
+        else:
+            await self.notify("Chưa lấy được số liệu hạn mức: " + (run.error or "Claude Code không gửi kèm.")[:300])
 
     def _spawn(self, coro) -> asyncio.Task:
         """Chạy việc tốn thời gian (gọi Claude) ở nền để không chặn việc đọc tin nhắn."""
@@ -496,8 +525,7 @@ class Souler:
                 system_prompt=system, time_limit_s=limit_s,
                 extra_env={"SOULER_TASK_ID": str(task.id), "SOULER_MODE": "task"},
                 log_file=log_file, cancel_event=self.cancel_event)
-        if run.rate_limit:
-            self.last_rate_limit = run.rate_limit
+        self.remember_rate(run)
         if job.resume and run.status != COMPLETED and "No conversation found" in run.error:
             run.error += "\n(Không tìm thấy phiên cũ để chạy tiếp; hãy giao lại task mới với mô tả phần còn thiếu.)"
 
@@ -556,7 +584,8 @@ class Souler:
             lines.append("\nGần đây:")
             lines += [f"#{t.id} {t.project}: {STATUS_VI.get(t.status, t.status)} · {t.runs} lượt · "
                       f"{fmt_duration(t.seconds)}" for t in recent]
-        lines.append("\n" + fmt_rate_limit(self.last_rate_limit))
+        lines.append("\n" + fmt_rate_limit(self.last_rate_limit, self.last_rate_at))
+        lines.append("Gửi /usage để lấy số liệu hạn mức mới nhất.")
         return "\n".join(lines)
 
     # ------------------------------------------------------------------ hỏi đáp
@@ -580,8 +609,7 @@ class Souler:
                     system_prompt=system, time_limit_s=self.cfg.chat_limit_minutes * 60,
                     extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
                     log_file=self.cfg.logs_dir / "chat.jsonl")
-            if run.rate_limit:
-                self.last_rate_limit = run.rate_limit
+            self.remember_rate(run)
             self.store.kv_set("chat_session", run.session_id or sid)
             self.store.kv_set("chat_at", str(time.time()))
         proposal = parse_tag(run.result_text, self.deadlines.tz) if run.status == COMPLETED else None

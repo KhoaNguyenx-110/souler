@@ -218,6 +218,25 @@ def test_cancel_running_task(app, repo, monkeypatch):
     assert "ĐÃ HUỶ" in app.mails[-1][0]
 
 
+def test_usage_command_and_rate_limit_persisted(app, cfg, monkeypatch):
+    import json
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "notdone")
+
+    async def go():
+        await app.handle_update(msg("/usage"))
+        while app._bg:
+            await asyncio.gather(*list(app._bg))
+            await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert "Khung 5 giờ: đã dùng 42%, còn 58%" in app.tg.texts()
+    sent = json.loads((cfg.allowed_root / "fake-args.json").read_text(encoding="utf-8"))
+    assert "haiku" in sent["args"] and "--no-session-persistence" in sent["args"]
+    # khởi động lại vẫn nhớ số liệu gần nhất
+    again = Souler(cfg, FakeTelegram(), Store(cfg.db_file))
+    assert "Khung 7 ngày: đã dùng 13%" in again.status_text()
+
+
 def test_status_and_help(app, repo):
     async def go():
         await app.handle_update(msg("/help"))

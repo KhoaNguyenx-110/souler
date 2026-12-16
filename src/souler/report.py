@@ -66,26 +66,62 @@ def fmt_tokens(n: int) -> str:
     return str(n)
 
 
-def fmt_rate_limit(info: dict | None) -> str:
+_WINDOW_VI = {"five_hour": "Khung 5 giờ", "seven_day": "Khung 7 ngày",
+              "seven_day_opus": "Khung 7 ngày (Opus)", "seven_day_sonnet": "Khung 7 ngày (Sonnet)"}
+_STATUS_VI = {"allowed": "còn dùng được", "allowed_warning": "sắp chạm hạn mức", "rejected": "đã chạm hạn mức"}
+
+
+def _fmt_reset(ts) -> str:
+    try:
+        return datetime.fromtimestamp(int(ts)).strftime("%H:%M %d/%m")
+    except (OverflowError, OSError, ValueError, TypeError):
+        return ""
+
+
+def _pct(util) -> float | None:
+    if not isinstance(util, (int, float)):
+        return None
+    return util * 100 if util <= 1 else float(util)
+
+
+def fmt_rate_limit(info: dict | None, captured_at: float | None = None) -> str:
+    """Hạn mức gói Claude. Bản Claude Code mới có % đã dùng cho từng khung (unifiedWindows)."""
     if not info:
         return "Không có thông tin hạn mức trong lượt này."
-    status = info.get("status", "?")
-    status_vi = {"allowed": "còn dùng được", "allowed_warning": "sắp chạm hạn mức",
-                 "rejected": "đã chạm hạn mức"}.get(status, status)
-    kind = info.get("rateLimitType", "")
-    kind_vi = {"five_hour": "khung 5 giờ", "seven_day": "khung 7 ngày",
-               "seven_day_opus": "khung 7 ngày (Opus)"}.get(kind, kind or "?")
-    line = f"Hạn mức gói Claude ({kind_vi}): {status_vi}"
-    resets = info.get("resetsAt")
-    if resets:
-        try:
-            line += f"; làm mới lúc {datetime.fromtimestamp(int(resets)).strftime('%H:%M %d/%m')}"
-        except (OverflowError, OSError, ValueError):
-            pass
-    util = info.get("utilization")
-    if isinstance(util, (int, float)):
-        line += f"; đã dùng khoảng {util * 100 if util <= 1 else util:.0f}%"
-    return line + "."
+    windows = info.get("unifiedWindows")
+    lines = []
+    if isinstance(windows, dict) and windows:
+        lines.append("Hạn mức gói Claude:")
+        for key, w in windows.items():
+            if not isinstance(w, dict):
+                continue
+            name = _WINDOW_VI.get(key, key)
+            pct = _pct(w.get("utilization"))
+            row = f"- {name}: "
+            row += f"đã dùng {pct:.0f}%, còn {max(0.0, 100 - pct):.0f}%" if pct is not None else \
+                _STATUS_VI.get(w.get("status", ""), w.get("status", "?"))
+            if w.get("status") in ("allowed_warning", "rejected"):
+                row += f" ({_STATUS_VI[w['status']]})"
+            reset = _fmt_reset(w.get("resetsAt"))
+            if reset:
+                row += f"; làm mới lúc {reset}"
+            lines.append(row)
+    else:  # Claude Code cũ: chỉ có trạng thái, không có %
+        status = info.get("status", "?")
+        kind = info.get("rateLimitType", "")
+        line = f"Hạn mức gói Claude ({_WINDOW_VI.get(kind, kind or '?').lower()}): {_STATUS_VI.get(status, status)}"
+        reset = _fmt_reset(info.get("resetsAt"))
+        if reset:
+            line += f"; làm mới lúc {reset}"
+        pct = _pct(info.get("utilization"))
+        if pct is not None:
+            line += f"; đã dùng khoảng {pct:.0f}%"
+        lines.append(line + ".")
+    if info.get("isUsingOverage"):
+        lines.append("- Đang dùng phần vượt hạn mức (có thể bị tính thêm phí).")
+    if captured_at:
+        lines.append(f"(Số liệu lúc {datetime.fromtimestamp(captured_at).strftime('%H:%M %d/%m')}.)")
+    return "\n".join(lines)
 
 
 def usage_block(run: RunResult, task: Task) -> str:
@@ -101,7 +137,7 @@ def usage_block(run: RunResult, task: Task) -> str:
     if u.cost_usd:
         lines.append(f"- Giá quy đổi theo API: khoảng ${u.cost_usd:.2f} lượt này, ${task.cost_usd:.2f} cả task "
                      "(dùng gói Claude thì không bị tính khoản này, chỉ để so sánh mức dùng).")
-    lines.append("- " + fmt_rate_limit(run.rate_limit))
+    lines.append(fmt_rate_limit(run.rate_limit))
     return "\n".join(lines)
 
 

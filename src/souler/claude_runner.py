@@ -76,18 +76,20 @@ def write_claude_settings(cfg: Config) -> Path:
     return cfg.claude_settings_file
 
 
-def build_args(cfg: Config, *, session_id: str, resume: bool, system_prompt: str) -> list[str]:
+def build_args(cfg: Config, *, session_id: str, resume: bool, system_prompt: str,
+               model: str | None = None) -> list[str]:
     args = claude_command(cfg) + [
         "-p",
         "--output-format", "stream-json",
         "--verbose",
         "--permission-mode", "dontAsk",
         "--settings", str(cfg.claude_settings_file),
-        "--append-system-prompt", system_prompt,
     ]
+    if system_prompt:
+        args += ["--append-system-prompt", system_prompt]
     args += ["--resume", session_id] if resume else ["--session-id", session_id]
-    if cfg.model:
-        args += ["--model", cfg.model]
+    if model or cfg.model:
+        args += ["--model", model or cfg.model]
     return args
 
 
@@ -156,10 +158,14 @@ async def run_claude(
     log_file: Path | None = None,
     cancel_event: asyncio.Event | None = None,
     on_event: Callable[[dict], None] | None = None,
+    model: str | None = None,
+    persist_session: bool = True,
 ) -> RunResult:
     res = RunResult(session_id=session_id)
     state = _StreamState(res)
-    args = build_args(cfg, session_id=session_id, resume=resume, system_prompt=system_prompt)
+    args = build_args(cfg, session_id=session_id, resume=resume, system_prompt=system_prompt, model=model)
+    if not persist_session:
+        args.append("--no-session-persistence")
     env = dict(os.environ)
     env.update({"SOULER_DATA": str(cfg.data_dir), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
     env.update(extra_env or {})

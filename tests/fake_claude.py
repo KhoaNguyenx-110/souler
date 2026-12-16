@@ -28,7 +28,10 @@ def main():
     mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
     emit({"type": "system", "subtype": "init", "session_id": sid, "model": "fake-model"})
     emit({"type": "rate_limit_event", "session_id": sid,
-          "rate_limit_info": {"status": "allowed", "resetsAt": 1797450000, "rateLimitType": "five_hour"}})
+          "rate_limit_info": {"status": "allowed", "resetsAt": 1797450000, "rateLimitType": "five_hour",
+                              "unifiedWindows": {
+                                  "five_hour": {"utilization": 0.42, "resetsAt": 1797450000, "status": "allowed"},
+                                  "seven_day": {"utilization": 0.13, "resetsAt": 1797598800, "status": "allowed"}}}})
     emit({"type": "assistant", "session_id": sid, "message": {
         "usage": {"input_tokens": 100, "output_tokens": 20},
         "content": [{"type": "text", "text": "Mình bắt đầu làm."},
