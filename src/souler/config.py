@@ -43,6 +43,16 @@ model = ''
 
 # Các dự án không được giao task (tên thư mục con của allowed_root).
 blocked_projects = ['souler', 'souler-data', '.tools']
+""" + "\n" + """\
+# --- Deadline & nhắc nhở ---
+timezone = 'Asia/Ho_Chi_Minh'
+# Nhắc trước deadline bao lâu (d = ngày, h = giờ, m = phút). Tối đa 5 mốc (giới hạn của Google Calendar).
+reminder_offsets = ['4d', '2d', '1d', '5h']
+# Giờ yên tĩnh: nhắc rơi vào khoảng này được dời SỚM về quiet_shift_to tối hôm trước. 'off' để tắt.
+quiet_hours = '23:00-07:00'
+quiet_shift_to = '22:30'
+# Giờ gửi bản tin 24 giờ tới mỗi sáng.
+brief_time = '07:00'
 """
 
 SECRETS_TEMPLATE = """\
@@ -77,8 +87,25 @@ class Config:
     telegram_token: str = ""
     gmail_address: str = ""
     gmail_app_password: str = ""
+    timezone: str = "Asia/Ho_Chi_Minh"
+    reminder_offsets: list[str] = field(default_factory=lambda: ["4d", "2d", "1d", "5h"])
+    quiet_hours: str = "23:00-07:00"
+    quiet_shift_to: str = "22:30"
+    brief_time: str = "07:00"
     # Lệnh gọi Claude Code. Để None thì tự tìm claude.exe (test có thể thay bằng Claude giả).
     claude_cmd: list[str] | None = None
+
+    @property
+    def google_client_file(self) -> Path:
+        return self.data_dir / "google-client.json"
+
+    @property
+    def google_token_file(self) -> Path:
+        return self.data_dir / "google-token.json"
+
+    @property
+    def google_state_file(self) -> Path:
+        return self.data_dir / "google-calendar.json"
 
     # -- đường dẫn dẫn xuất ------------------------------------------------
     @property
@@ -149,6 +176,11 @@ def load_config(data_dir: Path | None = None) -> Config:
         cfg.model = str(raw.get("model", "") or "")
         if "blocked_projects" in raw:
             cfg.blocked_projects = [str(x) for x in raw["blocked_projects"]]
+        for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time"):
+            if key in raw:
+                setattr(cfg, key, str(raw[key]))
+        if "reminder_offsets" in raw:
+            cfg.reminder_offsets = [str(x) for x in raw["reminder_offsets"]][:5]
     env = _read_env(cfg.secrets_file)
     cfg.telegram_token = env.get("TELEGRAM_BOT_TOKEN", "")
     cfg.gmail_address = env.get("GMAIL_ADDRESS", "")

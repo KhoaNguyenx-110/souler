@@ -60,7 +60,52 @@ CREATE TABLE IF NOT EXISTS tasks (
     last_report TEXT DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS deadlines (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    due TEXT NOT NULL,              -- ISO 8601 có múi giờ
+    notes TEXT DEFAULT '',
+    offsets TEXT DEFAULT '',        -- "4d,2d,1d,5h"
+    status TEXT DEFAULT 'active',   -- active | done | deleted
+    gcal_event_id TEXT DEFAULT '',
+    gcal_dirty INTEGER DEFAULT 1,   -- cần đồng bộ lên Google Calendar
+    overdue_sent INTEGER DEFAULT 0,
+    created_at REAL,
+    updated_at REAL
+);
+CREATE TABLE IF NOT EXISTS reminders_sent (
+    deadline_id INTEGER,
+    key TEXT,
+    sent_at REAL,
+    PRIMARY KEY (deadline_id, key)
+);
 """
+
+DL_ACTIVE, DL_DONE, DL_DELETED = "active", "done", "deleted"
+
+
+@dataclass
+class Deadline:
+    id: int
+    title: str
+    due: str
+    notes: str = ""
+    offsets: str = ""
+    status: str = DL_ACTIVE
+    gcal_event_id: str = ""
+    gcal_dirty: int = 1
+    overdue_sent: int = 0
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    @property
+    def due_dt(self):
+        from datetime import datetime
+        return datetime.fromisoformat(self.due)
+
+    @property
+    def offset_list(self) -> list[str]:
+        return [o for o in self.offsets.split(",") if o]
 
 
 class Store:
@@ -110,6 +155,56 @@ class Store:
     def kv_get(self, k: str, default: str = "") -> str:
         r = self.db.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
         return r["v"] if r else default
+
+    # ---------------------------------------------------------------- deadline
+    def _dl(self, r: sqlite3.Row | None) -> Deadline | None:
+        if r is None:
+            return None
+        names = {f.name for f in fields(Deadline)}
+        return Deadline(**{k: r[k] for k in r.keys() if k in names})
+
+    def add_deadline(self, title: str, due_iso: str, notes: str, offsets: list[str]) -> Deadline:
+        now = time.time()
+        cur = self.db.execute(
+            "INSERT INTO deadlines (title, due, notes, offsets, created_at, updated_at) VALUES (?,?,?,?,?,?)",
+            (title, due_iso, notes, ",".join(offsets), now, now))
+        self.db.commit()
+        return self.get_deadline(cur.lastrowid)  # type: ignore[return-value]
+
+    def get_deadline(self, did: int) -> Deadline | None:
+        return self._dl(self.db.execute("SELECT * FROM deadlines WHERE id=?", (did,)).fetchone())
+
+    def update_deadline(self, dl: Deadline, **changes) -> Deadline:
+        for k, v in changes.items():
+            setattr(dl, k, v)
+        dl.updated_at = time.time()
+        cols = [f.name for f in fields(Deadline) if f.name != "id"]
+        self.db.execute(f"UPDATE deadlines SET {', '.join(c + '=?' for c in cols)} WHERE id=?",
+                        [getattr(dl, c) for c in cols] + [dl.id])
+        self.db.commit()
+        return dl
+
+    def deadlines(self, *statuses: str) -> list[Deadline]:
+        statuses = statuses or (DL_ACTIVE,)
+        q = f"SELECT * FROM deadlines WHERE status IN ({','.join('?' * len(statuses))}) ORDER BY due"
+        return [d for d in (self._dl(r) for r in self.db.execute(q, statuses)) if d]
+
+    def dirty_deadlines(self) -> list[Deadline]:
+        return [d for d in (self._dl(r) for r in self.db.execute(
+            "SELECT * FROM deadlines WHERE gcal_dirty=1 ORDER BY id")) if d]
+
+    def reminder_sent(self, did: int, key: str) -> bool:
+        return self.db.execute("SELECT 1 FROM reminders_sent WHERE deadline_id=? AND key=?",
+                               (did, key)).fetchone() is not None
+
+    def mark_reminder(self, did: int, key: str) -> None:
+        self.db.execute("INSERT OR IGNORE INTO reminders_sent (deadline_id, key, sent_at) VALUES (?,?,?)",
+                        (did, key, time.time()))
+        self.db.commit()
+
+    def clear_reminders(self, did: int) -> None:
+        self.db.execute("DELETE FROM reminders_sent WHERE deadline_id=?", (did,))
+        self.db.commit()
 
     def kv_set(self, k: str, v: str) -> None:
         self.db.execute("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))

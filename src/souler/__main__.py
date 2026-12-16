@@ -2,6 +2,7 @@
 
   souler init            tạo config.toml + secrets.env mẫu trong thư mục dữ liệu
   souler telegram-setup  gắn tài khoản Telegram của chủ (nhắn /start cho bot)
+  souler google-setup    kết nối Google Calendar (mở trình duyệt một lần)
   souler test-mail       gửi thử một mail báo cáo
   souler doctor          kiểm tra mọi thứ đã sẵn sàng chưa
   souler run             chạy Souler
@@ -124,6 +125,24 @@ def cmd_telegram_setup(cfg: Config, _args) -> int:
     return asyncio.run(_telegram_setup(cfg))
 
 
+def cmd_google_setup(cfg: Config, _args) -> int:
+    from . import gcal
+
+    if not cfg.google_client_file.exists():
+        print(f"Chưa có {cfg.google_client_file}.\nTải file JSON của OAuth client (loại Desktop app) "
+              "từ Google Cloud Console và lưu đúng tên đó.")
+        return 1
+    try:
+        gcal.authorize(cfg)
+        cal_id = gcal.GoogleCalendar(cfg).calendar_id()
+    except Exception as e:  # noqa: BLE001
+        print(f"Kết nối Google lỗi: {type(e).__name__}: {e}")
+        return 1
+    print("Đã kết nối Google Calendar và tạo lịch \"Souler\".")
+    print(f"(calendar id: {cal_id[:12]}…). Mở app Google Calendar sẽ thấy lịch Souler.")
+    return 0
+
+
 def cmd_test_mail(cfg: Config, _args) -> int:
     from .mailer import send_mail
 
@@ -178,6 +197,19 @@ def cmd_doctor(cfg: Config, _args) -> int:
     line(bool(cfg.owner_chat_id), "Chủ (owner_chat_id)",
          str(cfg.owner_chat_id) if cfg.owner_chat_id else "chưa gắn, chạy `souler telegram-setup`")
     line(cfg.mail_ready, "Gmail", cfg.mail_recipient if cfg.mail_ready else "chưa điền GMAIL_ADDRESS / GMAIL_APP_PASSWORD")
+    from . import gcal
+    if gcal.is_configured(cfg):
+        try:
+            gcal.GoogleCalendar(cfg).calendar_id()
+            line(True, "Google Calendar", "đã kết nối, lịch \"Souler\" sẵn sàng")
+        except Exception as e:  # noqa: BLE001
+            line(False, "Google Calendar", str(e))
+    elif cfg.google_client_file.exists():
+        line(False, "Google Calendar", "đã có google-client.json, chạy `souler google-setup`")
+    else:
+        line(False, "Google Calendar", "chưa thiết lập (Souler vẫn nhắc deadline qua Telegram)")
+    print(f"Nhắc deadline trước: {', '.join(cfg.reminder_offsets)} · giờ yên tĩnh {cfg.quiet_hours} "
+          f"· bản tin {cfg.brief_time} ({cfg.timezone})")
     print(f"\nGiới hạn mỗi lượt task: {cfg.task_limit_minutes:g} phút · chờ xin phép: {cfg.approval_wait_minutes:g} phút")
     print("Mọi thứ sẵn sàng." if ok else "Còn mục chưa xong (đánh dấu !!).")
     return 0 if ok else 1
@@ -209,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init", help="tạo cấu hình mẫu")
     sub.add_parser("telegram-setup", help="gắn tài khoản Telegram của chủ")
+    sub.add_parser("google-setup", help="kết nối Google Calendar (mở trình duyệt một lần)")
     sub.add_parser("test-mail", help="gửi thử mail")
     sub.add_parser("doctor", help="kiểm tra cấu hình")
     r = sub.add_parser("run", help="chạy Souler")
@@ -217,7 +250,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.data:
         os.environ["SOULER_DATA"] = args.data  # để hook (tiến trình con) dùng cùng thư mục
     cfg = load_config()
-    handler = {"init": cmd_init, "telegram-setup": cmd_telegram_setup, "test-mail": cmd_test_mail,
+    handler = {"init": cmd_init, "telegram-setup": cmd_telegram_setup, "google-setup": cmd_google_setup,
+               "test-mail": cmd_test_mail,
                "doctor": cmd_doctor, "run": cmd_run}[args.cmd]
     return handler(cfg, args)
 

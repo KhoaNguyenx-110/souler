@@ -14,6 +14,8 @@ from typing import Awaitable, Callable
 from . import approvals, gitops
 from .claude_runner import CANCELLED, COMPLETED, TIMEOUT, RunResult, run_claude, write_claude_settings
 from .config import Config, is_within
+from .deadlines import DeadlineService, parse_tag
+from .timeplan import fmt_offset, parse_offset
 from .mailer import send_mail
 from .power import keep_awake
 from .report import CHAT_SYSTEM_PROMPT, TASK_SYSTEM_PROMPT, build_report, fmt_duration, fmt_rate_limit
@@ -37,6 +39,13 @@ Souler đây. Các lệnh:
 
 Nhắn tin thường (không có dấu /) = hỏi đáp với Souler.
 
+DEADLINE: cứ nhắn tự nhiên, ví dụ "Thứ 6 tuần sau 17h nộp báo cáo X".
+Souler hỏi lại (Lưu / Sửa / Bỏ) rồi ghi vào lịch Google "Souler" và nhắc trước {offsets}.
+/deadline <nội dung>   Bắt buộc hiểu là deadline
+/deadlines   Danh sách deadline
+/done <số>   Đánh dấu xong · /sua <số> [nội dung]   Sửa · /xoa <số>   Xoá
+Bản tin 24 giờ tới gửi lúc {brief} mỗi sáng.
+
 Mỗi lượt chạy task tối đa {limit:g} phút; xong hay chưa xong Souler đều báo trạng thái
 và lượt dùng. Việc rủi ro sẽ được hỏi trước, chờ tối đa {wait:g} phút.
 """
@@ -48,6 +57,11 @@ COMMANDS = [
     ("cancel", "Huỷ task đang chạy"),
     ("continue", "Chạy tiếp task: /continue <số> [chỉ dẫn]"),
     ("end", "Kết thúc task: /end <số>"),
+    ("deadline", "Thêm deadline: /deadline <nội dung>"),
+    ("deadlines", "Danh sách deadline"),
+    ("done", "Đánh dấu deadline xong: /done <số>"),
+    ("sua", "Sửa deadline: /sua <số> [nội dung]"),
+    ("xoa", "Xoá deadline: /xoa <số>"),
     ("help", "Hướng dẫn"),
 ]
 
@@ -65,7 +79,7 @@ Mailer = Callable[[Config, str, str], None]
 
 class Souler:
     def __init__(self, cfg: Config, tg, store: Store, *, runner: Runner = run_claude,
-                 mailer: Mailer = send_mail):
+                 mailer: Mailer = send_mail, clock=None, calendar=None):
         self.cfg = cfg
         self.tg = tg
         self.store = store
@@ -81,6 +95,7 @@ class Souler:
         self.chat_lock = asyncio.Lock()
         self.last_rate_limit: dict | None = None
         self._bg: set[asyncio.Task] = set()
+        self.deadlines = DeadlineService(self, clock=clock, calendar=calendar)
 
     # ------------------------------------------------------------------ vòng chạy chính
     async def run(self) -> None:
@@ -92,7 +107,15 @@ class Souler:
         except TelegramError as e:
             log.warning("setMyCommands: %s", e)
         await self.notify("Souler đã khởi động trên máy ở nhà. Gửi /help để xem lệnh.")
-        await asyncio.gather(self.poll_loop(), self.worker_loop(), self.approvals_loop())
+        await asyncio.gather(self.poll_loop(), self.worker_loop(), self.approvals_loop(), self.deadline_loop())
+
+    async def deadline_loop(self) -> None:
+        while True:
+            try:
+                await self.deadlines.tick()
+            except Exception:  # noqa: BLE001
+                log.exception("deadline_loop")
+            await asyncio.sleep(30)
 
     def _recover(self) -> None:
         for f in self.cfg.approvals_dir.glob("*.json"):
@@ -169,7 +192,8 @@ class Souler:
 
     async def route(self, text: str) -> None:
         if not text.startswith("/"):
-            t = asyncio.create_task(self.chat(text))
+            coro = self.deadlines.edit_text(text) if self.deadlines.editing else self.chat(text)
+            t = asyncio.create_task(coro)
             self._bg.add(t)  # giữ tham chiếu để task không bị dọn giữa chừng
             t.add_done_callback(self._bg.discard)
             return
@@ -177,8 +201,24 @@ class Souler:
         cmd = cmd.split("@", 1)[0].lower()
         rest = rest.strip()
         if cmd in ("/start", "/help"):
+            offsets = ", ".join(fmt_offset(parse_offset(o)) for o in self.cfg.reminder_offsets)
             await self.notify(HELP.format(root=self.cfg.allowed_root, limit=self.cfg.task_limit_minutes,
-                                          wait=self.cfg.approval_wait_minutes))
+                                          wait=self.cfg.approval_wait_minutes, offsets=offsets,
+                                          brief=self.cfg.brief_time))
+        elif cmd == "/deadline":
+            self._spawn(self.deadlines.command(rest))
+        elif cmd == "/deadlines":
+            await self.notify(self.deadlines.list_text())
+        elif cmd in ("/done", "/xoa", "/sua"):
+            num, _, more = rest.partition(" ")
+            if not num.isdigit():
+                await self.notify(f"Cú pháp: {cmd} <số deadline>. Gửi /deadlines để xem số.")
+            elif cmd == "/done":
+                await self.deadlines.mark_done(int(num))
+            elif cmd == "/xoa":
+                await self.deadlines.delete(int(num))
+            else:
+                self._spawn(self.deadlines.start_change(int(num), more.strip()))
         elif cmd == "/projects":
             await self.notify(self.projects_text())
         elif cmd == "/task":
@@ -195,6 +235,13 @@ class Souler:
             await self.end_task(rest)
         else:
             await self.notify("Lệnh không rõ. Gửi /help để xem các lệnh.")
+
+    def _spawn(self, coro) -> asyncio.Task:
+        """Chạy việc tốn thời gian (gọi Claude) ở nền để không chặn việc đọc tin nhắn."""
+        t = asyncio.create_task(coro)
+        self._bg.add(t)
+        t.add_done_callback(self._bg.discard)
+        return t
 
     # ------------------------------------------------------------------ dự án & task
     def list_projects(self) -> list[str]:
@@ -339,6 +386,10 @@ class Souler:
                     await self.notify(f"Không tạo được git: {e}")
                     return
             await self.enqueue_new(name, item["prompt"])
+        elif kind == "dl":
+            await self.tg.answer_callback(cq["id"])
+            action, _, arg = rest.partition(":")
+            await self.deadlines.on_callback(action, arg, chat_id, msg_id, msg.get("text") or "")
         elif kind == "ct":
             await self.tg.answer_callback(cq["id"])
             await self.continue_task(rest)
@@ -515,25 +566,28 @@ class Souler:
             last_at = float(self.store.kv_get("chat_at", "0") or 0)
             resume = bool(last_id) and time.time() - last_at < 30 * 60
             sid = last_id if resume else str(uuid.uuid4())
+            # Lời dặn có giờ hiện tại để Claude hiểu "mai", "thứ 6 tuần sau" và nhận ra deadline.
+            system = CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir) + "\n" + self.deadlines.rules()
             run = await self.runner(
                 self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=resume,
-                system_prompt=CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir),
-                time_limit_s=self.cfg.chat_limit_minutes * 60,
+                system_prompt=system, time_limit_s=self.cfg.chat_limit_minutes * 60,
                 extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
                 log_file=self.cfg.logs_dir / "chat.jsonl")
             if resume and run.status != COMPLETED:  # phiên cũ hỏng: thử phiên mới
                 sid = str(uuid.uuid4())
                 run = await self.runner(
                     self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=False,
-                    system_prompt=CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir),
-                    time_limit_s=self.cfg.chat_limit_minutes * 60,
+                    system_prompt=system, time_limit_s=self.cfg.chat_limit_minutes * 60,
                     extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
                     log_file=self.cfg.logs_dir / "chat.jsonl")
             if run.rate_limit:
                 self.last_rate_limit = run.rate_limit
             self.store.kv_set("chat_session", run.session_id or sid)
             self.store.kv_set("chat_at", str(time.time()))
-        if run.status == COMPLETED and run.result_text.strip():
+        proposal = parse_tag(run.result_text, self.deadlines.tz) if run.status == COMPLETED else None
+        if proposal:
+            await self.deadlines.propose(proposal)
+        elif run.status == COMPLETED and run.result_text.strip():
             await self.notify(run.result_text.strip())
         elif run.status == TIMEOUT:
             await self.notify(f"Câu này mất quá {self.cfg.chat_limit_minutes:g} phút nên Souler dừng. "

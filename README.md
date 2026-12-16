@@ -3,8 +3,26 @@
 Trợ lý riêng chạy trên máy ở nhà, dùng **Claude Code** làm bộ não. Bạn nhắn task từ điện thoại qua
 Telegram, Souler làm trên máy rồi báo cáo qua Telegram và Gmail.
 
-Đây là **giai đoạn 1 (lõi)** trong kế hoạch `D:\Souler\docs\Souler-rieng-tu-v1.pdf`.
-Các giai đoạn sau (deadline, thời gian biểu, quả cầu) chưa có.
+Đã có **giai đoạn 1 (task từ xa)** và **giai đoạn 2 (deadline & nhắc)** trong kế hoạch
+`D:\Souler\docs\Souler-rieng-tu-v1.pdf`. Thời gian biểu và quả cầu chưa có.
+
+## Deadline & nhắc nhở
+
+- Nhắn tự nhiên, ví dụ "12h AM ngày 17/12 nộp báo cáo X". Souler (Claude) nhận ra đó là deadline, ghi rõ
+  cách hiểu (ví dụ "0:00 Thứ Năm 17/12, nửa đêm giữa Thứ Tư 16/12 và Thứ Năm 17/12"), liệt kê giờ nhắc,
+  rồi chờ bạn bấm **Lưu / Sửa / Bỏ**. Lệnh `/deadline <nội dung>` để bắt buộc hiểu là deadline.
+- Nhắc tính ngược từ giờ deadline: mặc định trước **4 ngày, 2 ngày, 1 ngày, 5 giờ**. Mốc nào rơi vào giờ
+  yên tĩnh **23:00–7:00** thì được dời **sớm** về 22:30 tối hôm trước, không bao giờ dời muộn.
+- Máy tắt lúc tới giờ nhắc: bật lại thì chỉ gửi mốc gần nhất (kèm ghi chú nhắc muộn), không dồn nhiều tin.
+- Bản tin **7:00** mỗi sáng nhìn trước **24 giờ tới** (deadline 0:00 được báo từ sáng hôm trước) và 7 ngày tới.
+- Tới hạn: Souler hỏi đã xong chưa (nút **Xong rồi**). `/deadlines`, `/done <số>`, `/sua <số> [nội dung]`, `/xoa <số>`.
+- Ghi vào lịch Google riêng tên **Souler** (Souler chỉ có quyền trên lịch này), kèm thông báo theo đúng các
+  giờ nhắc ở trên. Trên iPhone dùng app **Google Calendar** để nhận các thông báo này.
+
+Kết nối Google Calendar (một lần): tạo OAuth client loại *Desktop app* trong Google Cloud Console (bật
+Google Calendar API, **Publish app** để quyền không hết hạn sau 7 ngày), tải JSON về
+`D:\Souler\souler-data\google-client.json`, rồi chạy `.venv\Scripts\souler google-setup`.
+Chưa kết nối thì Souler vẫn nhắc qua Telegram.
 
 ## Souler làm gì
 
