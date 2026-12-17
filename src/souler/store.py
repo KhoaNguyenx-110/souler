@@ -113,6 +113,30 @@ CREATE TABLE IF NOT EXISTS blocks (
     reminded INTEGER DEFAULT 0,
     created_at REAL
 );
+-- Thông minh (giai đoạn 6)
+CREATE TABLE IF NOT EXISTS memories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    kind TEXT DEFAULT 'personal',   -- personal | code (code: được đưa vào /task)
+    status TEXT DEFAULT 'active',   -- active | deleted
+    source TEXT DEFAULT 'chat',     -- chat (Claude đề xuất) | owner (chủ tự thêm)
+    created_at REAL,
+    updated_at REAL
+);
+CREATE TABLE IF NOT EXISTS chat_turns (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    role TEXT NOT NULL,             -- owner | souler
+    text TEXT NOT NULL,
+    at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS chat_summaries (
+    session_id TEXT PRIMARY KEY,
+    summary TEXT NOT NULL,
+    started_at REAL,
+    ended_at REAL,
+    created_at REAL
+);
 """
 
 DL_ACTIVE, DL_DONE, DL_DELETED = "active", "done", "deleted"
@@ -327,3 +351,54 @@ class Store:
     def blocks_of(self, kind: str, item_id: int) -> list[sqlite3.Row]:
         return list(self.db.execute("SELECT * FROM blocks WHERE kind=? AND item_id=? ORDER BY start",
                                     (kind, item_id)))
+
+    # ---------------------------------------------------------------- trí nhớ & ngữ cảnh (giai đoạn 6)
+    def add_memory(self, text: str, kind: str = "personal", source: str = "chat") -> int:
+        now = time.time()
+        cur = self.db.execute("INSERT INTO memories (text, kind, status, source, created_at, updated_at) "
+                              "VALUES (?,?,'active',?,?,?)", (text, kind, source, now, now))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def memories(self, status: str = "active") -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM memories WHERE status=? ORDER BY id", (status,)))
+
+    def get_memory(self, mid: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+
+    def set_memory_status(self, mid: int, status: str) -> None:
+        self.db.execute("UPDATE memories SET status=?, updated_at=? WHERE id=?", (status, time.time(), mid))
+        self.db.commit()
+
+    def add_turn(self, session_id: str, role: str, text: str, at: float | None = None) -> None:
+        self.db.execute("INSERT INTO chat_turns (session_id, role, text, at) VALUES (?,?,?,?)",
+                        (session_id, role, text, at if at is not None else time.time()))
+        self.db.commit()
+
+    def turns(self, session_id: str) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM chat_turns WHERE session_id=? ORDER BY id", (session_id,)))
+
+    def unsummarized_sessions(self, ended_before: float) -> list[sqlite3.Row]:
+        """Các phiên hỏi đáp đã kết thúc (lượt cuối trước `ended_before`) mà chưa có tóm tắt."""
+        return list(self.db.execute(
+            "SELECT session_id, MIN(at) AS started_at, MAX(at) AS ended_at FROM chat_turns "
+            "WHERE session_id NOT IN (SELECT session_id FROM chat_summaries) "
+            "GROUP BY session_id HAVING MAX(at) < ? ORDER BY MAX(at)", (ended_before,)))
+
+    def add_summary(self, session_id: str, summary: str, started_at: float, ended_at: float) -> None:
+        self.db.execute("INSERT OR REPLACE INTO chat_summaries (session_id, summary, started_at, ended_at, created_at) "
+                        "VALUES (?,?,?,?,?)", (session_id, summary, started_at, ended_at, time.time()))
+        self.db.commit()
+
+    def summaries_since(self, since: float) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM chat_summaries WHERE ended_at >= ? ORDER BY ended_at", (since,)))
+
+    def prune_chat(self, turns_before: float, summaries_before: float) -> None:
+        self.db.execute("DELETE FROM chat_turns WHERE at < ? AND session_id IN (SELECT session_id FROM chat_summaries)",
+                        (turns_before,))
+        self.db.execute("DELETE FROM chat_summaries WHERE ended_at < ?", (summaries_before,))
+        self.db.commit()
+
+    def tasks_since(self, since: float) -> list[Task]:
+        return [t for t in (self._row(r) for r in self.db.execute(
+            "SELECT * FROM tasks WHERE updated_at >= ? OR created_at >= ? ORDER BY id", (since, since))) if t]

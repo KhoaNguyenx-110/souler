@@ -21,6 +21,10 @@ from .config import Config, is_within
 from .deadlines import DeadlineService, parse_tag
 from .timeplan import WEEKDAYS, fmt_dt, fmt_offset, fmt_until, parse_offset
 from .mailer import send_mail
+from .memory import MemoryService
+from .memory import extract as extract_memories
+from .suggest import SuggestService
+from .weekly import WeeklyReport
 from .power import KEEPER, AwakeKeeper, PowerStatus, keep_awake, logon_time, power_status
 from .presence import AWAY, CANCELLED, LOGOFF, SHUTDOWN, SLEEP, SessionWatcher
 from .report import (CHAT_SYSTEM_PROMPT, SOULER_LABEL, TASK_SYSTEM_PROMPT, build_report, fmt_duration,
@@ -63,6 +67,12 @@ Việc từ từ: "khi nào rảnh thì dọn phòng" hoặc /viec <nội dung>
 /done v<số> · /sua v<số> · /xoa v<số>: việc từ từ · /xoa b<số>: giờ bận
 Mỗi tối {plan_time} Souler gửi lịch ngày mai để duyệt, nhắc trước {remind:g} phút mỗi khung.
 
+TRÍ NHỚ & BÁO CÁO:
+Souler tự nhớ điều quan trọng về bạn khi hỏi đáp (💾 Đã nhớ, có nút Quên đi).
+/nho   Xem trí nhớ · /nho <nội dung>   Thêm · /nho code <nội dung>   Thêm mục về code (dùng cả trong /task)
+/nho xoa <số>   Xoá · /tuan   Báo cáo tuần (tự gửi tối Chủ Nhật {weekly})
+Souler gợi ý chủ động tối đa 2 lần/ngày (rảnh nhiều giờ, deadline chậm tiến độ, tuần tới quá tải).
+
 Mỗi lượt chạy task tối đa {limit:g} phút; xong hay chưa xong Souler đều báo trạng thái
 và lượt dùng. Việc rủi ro sẽ được hỏi trước, chờ tối đa {wait:g} phút.
 """
@@ -84,6 +94,8 @@ COMMANDS = [
     ("lichhoc", "Thời khoá biểu và giờ bận"),
     ("ban", "Thêm giờ bận: /ban <nội dung>"),
     ("viec", "Việc từ từ: /viec <nội dung>"),
+    ("nho", "Trí nhớ của Souler: /nho [nội dung]"),
+    ("tuan", "Báo cáo tuần"),
     ("help", "Hướng dẫn"),
 ]
 
@@ -131,12 +143,16 @@ class Souler:
         self._bg: set[asyncio.Task] = set()
         self.deadlines = DeadlineService(self, clock=clock, calendar=calendar)
         self.timetable = TimetableService(self)
+        self.memory = MemoryService(self)
+        self.weekly = WeeklyReport(self)
+        self.suggest = SuggestService(self)
         self.power_probe = power_probe
         self.logon_probe = logon_probe
         self.keeper = keeper
         self.sender_now = sender_now or self._send_now
         self.last_ac: bool | None = None
         self._ready_task: asyncio.Task | None = None
+        self._summary_task: asyncio.Task | None = None
         self.watcher: SessionWatcher | None = None
 
     # ------------------------------------------------------------------ vòng chạy chính
@@ -292,7 +308,23 @@ class Souler:
                 await self.timetable.tick()
             except Exception:  # noqa: BLE001
                 log.exception("timetable tick")
+            for name, svc, on in (("weekly", self.weekly, True), ("suggest", self.suggest, self.cfg.suggestions)):
+                if not on:
+                    continue
+                try:
+                    await svc.tick()
+                except Exception:  # noqa: BLE001
+                    log.exception("%s tick", name)
+            if not self._summary_task or self._summary_task.done():
+                # tóm tắt hỏi đáp gọi Claude (chậm vài giây): chạy nền, không chặn nhắc lịch
+                self._summary_task = self._spawn(self._memory_tick())
             await asyncio.sleep(30)
+
+    async def _memory_tick(self) -> None:
+        try:
+            await self.memory.tick()
+        except Exception:  # noqa: BLE001
+            log.exception("memory tick")
 
     async def prepare_agent(self) -> None:
         """Cập nhật thư mục .souler-agent (hook.json, bản claude.exe...) và cho git chạy dưới tài khoản task."""
@@ -419,7 +451,8 @@ class Souler:
             await self.notify(HELP.format(root=self.cfg.allowed_root, limit=self.cfg.task_limit_minutes,
                                           wait=self.cfg.approval_wait_minutes, offsets=offsets,
                                           brief=self.cfg.brief_time, plan_time=self.cfg.plan_time,
-                                          remind=self.cfg.block_remind_minutes))
+                                          remind=self.cfg.block_remind_minutes,
+                                          weekly=self.cfg.weekly_report_time))
         elif cmd == "/deadline":
             self._spawn(self.deadlines.command(rest))
         elif cmd == "/deadlines":
@@ -435,6 +468,10 @@ class Souler:
                 await self.timetable.show_or_plan(day)
         elif cmd == "/lichhoc":
             await self.notify(self.timetable.classes_text())
+        elif cmd == "/nho":
+            await self.memory.command(rest)
+        elif cmd == "/tuan":
+            self._spawn(self.weekly.send())
         elif cmd == "/ban":
             self._spawn(self.timetable.command_busy(rest))
         elif cmd == "/viec":
@@ -675,6 +712,10 @@ class Souler:
             await self.tg.answer_callback(cq["id"])
             action, _, arg = rest.partition(":")
             await self.timetable.on_callback(kind, action, arg, chat_id, msg_id, msg.get("text") or "")
+        elif kind == "mem":
+            await self.tg.answer_callback(cq["id"])
+            action, _, arg = rest.partition(":")
+            await self.memory.on_callback(action, arg, chat_id, msg_id, msg.get("text") or "")
         elif kind == "ct":
             await self.tg.answer_callback(cq["id"])
             await self.continue_task(rest)
@@ -782,7 +823,7 @@ class Souler:
         else:
             prompt = task.prompt
         system = TASK_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir, branch=task.branch,
-                                           limit=f"{self.cfg.task_limit_minutes:g}")
+                                           limit=f"{self.cfg.task_limit_minutes:g}") + self.memory.task_prompt()
         log_file = self.cfg.logs_dir / f"task-{task.id}-run-{run_no}.jsonl"
         agent_kw = {"as_agent": True} if self.as_agent else {}
         with keep_awake(self.keeper):
@@ -863,7 +904,7 @@ class Souler:
             sid = last_id if resume else str(uuid.uuid4())
             # Lời dặn có giờ hiện tại để Claude hiểu "mai", "thứ 6 tuần sau" và nhận ra deadline.
             system = (CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir) + "\n" + self.deadlines.rules()
-                      + "\n" + TIMEPLAN_RULES)
+                      + "\n" + TIMEPLAN_RULES + "\n" + self.memory.chat_prompt())
             run = await self.runner(
                 self.cfg, text, cwd=self.cfg.allowed_root, session_id=sid, resume=resume,
                 system_prompt=system, time_limit_s=self.cfg.chat_limit_minutes * 60,
@@ -879,17 +920,22 @@ class Souler:
             self.remember_rate(run)
             self.store.kv_set("chat_session", run.session_id or sid)
             self.store.kv_set("chat_at", str(time.time()))
+            answer, memories = extract_memories(run.result_text) if run.status == COMPLETED else ("", [])
+            if run.status == COMPLETED:
+                self.memory.record(run.session_id or sid, text, answer)
         by = model_label(run.model, self.cfg.chat_model)
-        proposal = parse_tag(run.result_text, self.deadlines.tz) if run.status == COMPLETED else None
-        other = self.timetable.parse_chat(run.result_text) if run.status == COMPLETED and not proposal else None
+        proposal = parse_tag(answer, self.deadlines.tz) if run.status == COMPLETED else None
+        other = self.timetable.parse_chat(answer) if run.status == COMPLETED and not proposal else None
         if proposal:
             await self.deadlines.propose(proposal, by=by)
         elif other:
             await self.timetable.propose(other[0], other[1], by=by)
-        elif run.status == COMPLETED and run.result_text.strip():
-            await self.notify(run.result_text.strip(), by=by)
+        elif run.status == COMPLETED and answer.strip():
+            await self.notify(answer.strip(), by=by)
         elif run.status == TIMEOUT:
             await self.notify(f"Câu này mất quá {self.cfg.chat_limit_minutes:g} phút nên Souler dừng. "
                               "Nếu là việc lớn, hãy giao bằng /task.", by=by)
-        else:
+        elif not memories:  # chỉ có thẻ trí nhớ mà không có lời: không báo lỗi
             await self.notify("Souler chưa trả lời được: " + (run.error or "không rõ lỗi")[:800], by=by)
+        if memories:
+            await self.memory.after_chat(memories)

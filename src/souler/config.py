@@ -68,6 +68,11 @@ break_minutes = 15             # nghỉ tối thiểu giữa hai khung
 daily_max_minutes = 240        # tối đa mỗi ngày (ngày sát hạn được vượt, có cảnh báo)
 todo_daily_minutes = 60        # việc từ từ: tối đa một khung mỗi ngày
 block_remind_minutes = 10      # nhắc trước mỗi khung
+
+# --- Thông minh ---
+weekly_report_weekday = 6      # 0 = Thứ Hai ... 6 = Chủ Nhật
+weekly_report_time = '20:30'   # báo cáo tuần (xem bất cứ lúc nào: /tuan)
+suggestions = true             # gợi ý chủ động (tối đa 2 lần/ngày, 08:00–20:30)
 """
 
 SECRETS_TEMPLATE = """\
@@ -116,6 +121,9 @@ class Config:
     daily_max_minutes: int = 240
     todo_daily_minutes: int = 60
     block_remind_minutes: int = 10
+    weekly_report_weekday: int = 6   # Chủ Nhật
+    weekly_report_time: str = "20:30"
+    suggestions: bool = True
     # Lệnh gọi Claude Code. Để None thì tự tìm claude.exe (test có thể thay bằng Claude giả).
     claude_cmd: list[str] | None = None
 
@@ -204,11 +212,13 @@ def load_config(data_dir: Path | None = None) -> Config:
         if "blocked_projects" in raw:
             cfg.blocked_projects = [str(x) for x in raw["blocked_projects"]]
         cfg.task_account = str(raw.get("task_account", "") or "").strip()
-        for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time", "plan_time"):
+        for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time", "plan_time", "weekly_report_time"):
             if key in raw:
                 setattr(cfg, key, str(raw[key]))
+        if "suggestions" in raw:
+            cfg.suggestions = bool(raw["suggestions"])
         for key in ("travel_minutes", "block_max_minutes", "break_minutes", "daily_max_minutes",
-                    "todo_daily_minutes", "block_remind_minutes"):
+                    "todo_daily_minutes", "block_remind_minutes", "weekly_report_weekday"):
             if key in raw:
                 setattr(cfg, key, int(raw[key]))
         if "reminder_offsets" in raw:

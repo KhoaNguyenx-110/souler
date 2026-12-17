@@ -131,6 +131,17 @@ Giới hạn cần biết: bộ luật đọc nội dung lệnh để đoán r�
 cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọt. Vì vậy có thêm lớp thứ hai bên dưới
 (tài khoản task riêng), Souler chỉ làm trên nhánh riêng, và bạn nên xem lại thay đổi trước khi gộp.
 
+## Trí nhớ, ngữ cảnh, báo cáo tuần, gợi ý
+
+| Phần | Cách hoạt động |
+|---|---|
+| Trí nhớ | Khi hỏi đáp, Claude gắn thẻ `<souler-memory>` nếu bạn nói điều lâu dài về mình (không tốn thêm lượt gọi). Souler bỏ thẻ khỏi câu trả lời, chặn thông tin nhạy cảm (mật khẩu, OTP, số thẻ / tài khoản / CCCD / điện thoại, token), bỏ trùng, tách mục bị gộp, rồi nhắn "💾 Đã nhớ" kèm nút Quên đi. |
+| `/nho` | Xem · `/nho <nội dung>` thêm · `/nho code <nội dung>` thêm mục về code · `/nho xoa <số>` xoá |
+| Ai thấy trí nhớ | Hỏi đáp và báo cáo tuần: toàn bộ. `/task`: chỉ các mục `[code]`. |
+| Ngữ cảnh | Im lặng 30 phút = hết một cuộc trò chuyện. Haiku tóm tắt 1-3 câu (và nhặt điều đáng nhớ bị sót; trong giờ yên tĩnh chỉ lưu, không nhắn). Tóm tắt 7 ngày gần nhất được đưa vào mỗi lần hỏi đáp. |
+| Báo cáo tuần | Chủ Nhật 20:30 (`weekly_report_weekday`, `weekly_report_time`), hoặc `/tuan`: task, deadline (đúng hạn / trễ / quá hạn), giờ làm so với kế hoạch, 7 ngày tới, kèm 2-3 câu nhận xét của model hỏi đáp. |
+| Gợi ý | Deadline chậm tiến độ, tuần tới quá tải, rảnh ≥ 2 giờ. Tối đa 2 lần/ngày, cách nhau ≥ 3 giờ, chỉ 08:00–20:30. Code soạn câu, không gọi Claude. Tắt: `suggestions = false`. |
+
 ## Tài khoản Windows riêng cho task (lớp bảo vệ thứ hai)
 
 `/task` chạy dưới tài khoản thường `souler-agent` (không phải admin, ẩn khỏi màn hình đăng nhập).
