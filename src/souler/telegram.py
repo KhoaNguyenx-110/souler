@@ -63,6 +63,19 @@ class Telegram:
             raise TelegramError(f"{method}: {data.get('description') or r.status_code}")
         return data["result"]
 
+    async def download(self, file_id: str, max_bytes: int) -> bytes:
+        """Tải file chủ gửi (Bot API cho tải tối đa 20 MB)."""
+        info = await self.call("getFile", file_id=file_id)
+        if int(info.get("file_size") or 0) > max_bytes:
+            raise TelegramError("getFile: file quá lớn")
+        try:
+            r = await self._client.get(self._base.replace("/bot", "/file/bot", 1) + info["file_path"])
+        except httpx.HTTPError as e:
+            raise TelegramError(f"download: lỗi mạng {type(e).__name__}") from None
+        if r.status_code != 200 or len(r.content) > max_bytes:
+            raise TelegramError(f"download: {r.status_code}")
+        return r.content
+
     async def get_me(self) -> dict:
         return await self.call("getMe")
 

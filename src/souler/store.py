@@ -79,6 +79,40 @@ CREATE TABLE IF NOT EXISTS reminders_sent (
     sent_at REAL,
     PRIMARY KEY (deadline_id, key)
 );
+-- Thời gian biểu (giai đoạn 3)
+CREATE TABLE IF NOT EXISTS busy (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,             -- class (lịch học) | weekly (bận hằng tuần) | once (bận một lần)
+    title TEXT NOT NULL,
+    weekday INTEGER,                -- 0 = Thứ Hai ... 6 = Chủ Nhật
+    start TEXT NOT NULL,            -- HH:MM
+    end_t TEXT NOT NULL,            -- HH:MM
+    date_from TEXT,                 -- YYYY-MM-DD
+    date_to TEXT,
+    on_date TEXT,                   -- cho kind = once
+    room TEXT DEFAULT '',
+    created_at REAL
+);
+CREATE TABLE IF NOT EXISTS todos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    notes TEXT DEFAULT '',
+    effort_min INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'active',   -- active | done | deleted
+    created_at REAL,
+    updated_at REAL
+);
+CREATE TABLE IF NOT EXISTS blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,             -- deadline | todo
+    item_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    start TEXT NOT NULL,            -- ISO 8601 có múi giờ
+    end_t TEXT NOT NULL,
+    status TEXT DEFAULT 'approved', -- approved | done | missed | cancelled
+    reminded INTEGER DEFAULT 0,
+    created_at REAL
+);
 """
 
 DL_ACTIVE, DL_DONE, DL_DELETED = "active", "done", "deleted"
@@ -97,6 +131,7 @@ class Deadline:
     overdue_sent: int = 0
     created_at: float = 0.0
     updated_at: float = 0.0
+    effort_min: int = 0             # thời gian cần để làm (phút), Souler đoán, chủ sửa
 
     @property
     def due_dt(self):
@@ -115,6 +150,9 @@ class Store:
         self.db = sqlite3.connect(str(path))
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(deadlines)")}
+        if "effort_min" not in cols:  # nâng cấp dữ liệu cũ
+            self.db.execute("ALTER TABLE deadlines ADD COLUMN effort_min INTEGER DEFAULT 0")
         self.db.commit()
 
     def _row(self, r: sqlite3.Row | None) -> Task | None:
@@ -163,11 +201,13 @@ class Store:
         names = {f.name for f in fields(Deadline)}
         return Deadline(**{k: r[k] for k in r.keys() if k in names})
 
-    def add_deadline(self, title: str, due_iso: str, notes: str, offsets: list[str]) -> Deadline:
+    def add_deadline(self, title: str, due_iso: str, notes: str, offsets: list[str],
+                     effort_min: int = 0) -> Deadline:
         now = time.time()
         cur = self.db.execute(
-            "INSERT INTO deadlines (title, due, notes, offsets, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-            (title, due_iso, notes, ",".join(offsets), now, now))
+            "INSERT INTO deadlines (title, due, notes, offsets, created_at, updated_at, effort_min) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (title, due_iso, notes, ",".join(offsets), now, now, int(effort_min)))
         self.db.commit()
         return self.get_deadline(cur.lastrowid)  # type: ignore[return-value]
 
@@ -209,3 +249,81 @@ class Store:
     def kv_set(self, k: str, v: str) -> None:
         self.db.execute("INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
         self.db.commit()
+
+    # ---------------------------------------------------------------- thời gian biểu
+    def add_busy(self, kind: str, title: str, start: str, end: str, *, weekday: int | None = None,
+                 date_from: str | None = None, date_to: str | None = None, on_date: str | None = None,
+                 room: str = "", commit: bool = True) -> int:
+        cur = self.db.execute(
+            "INSERT INTO busy (kind, title, weekday, start, end_t, date_from, date_to, on_date, room, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (kind, title, weekday, start, end, date_from, date_to, on_date, room, time.time()))
+        if commit:
+            self.db.commit()
+        return int(cur.lastrowid)
+
+    def busy_rows(self, *kinds: str) -> list[sqlite3.Row]:
+        if kinds:
+            q = f"SELECT * FROM busy WHERE kind IN ({','.join('?' * len(kinds))}) ORDER BY weekday, start, id"
+            return list(self.db.execute(q, kinds))
+        return list(self.db.execute("SELECT * FROM busy ORDER BY kind, on_date, weekday, start, id"))
+
+    def get_busy(self, bid: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM busy WHERE id=?", (bid,)).fetchone()
+
+    def delete_busy(self, bid: int) -> bool:
+        cur = self.db.execute("DELETE FROM busy WHERE id=?", (bid,))
+        self.db.commit()
+        return cur.rowcount > 0
+
+    def replace_classes(self, classes: list[dict]) -> int:
+        """Thay toàn bộ lịch học bằng lịch mới (giờ bận nhắn thêm giữ nguyên)."""
+        with self.db:
+            self.db.execute("DELETE FROM busy WHERE kind='class'")
+            for c in classes:
+                self.add_busy("class", c["title"], c["start"], c["end"], weekday=c["weekday"],
+                              date_from=c.get("from"), date_to=c.get("to"), room=c.get("room", ""), commit=False)
+        return len(classes)
+
+    def add_todo(self, title: str, effort_min: int, notes: str = "") -> int:
+        now = time.time()
+        cur = self.db.execute("INSERT INTO todos (title, notes, effort_min, created_at, updated_at) "
+                              "VALUES (?,?,?,?,?)", (title, notes, int(effort_min), now, now))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def get_todo(self, tid: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM todos WHERE id=?", (tid,)).fetchone()
+
+    def update_todo(self, tid: int, **changes) -> None:
+        changes["updated_at"] = time.time()
+        self.db.execute(f"UPDATE todos SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
+                        [*changes.values(), tid])
+        self.db.commit()
+
+    def todos(self, status: str = "active") -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM todos WHERE status=? ORDER BY id", (status,)))
+
+    def add_block(self, kind: str, item_id: int, title: str, start_iso: str, end_iso: str,
+                  status: str = "approved") -> int:
+        cur = self.db.execute("INSERT INTO blocks (kind, item_id, title, start, end_t, status, created_at) "
+                              "VALUES (?,?,?,?,?,?,?)", (kind, item_id, title, start_iso, end_iso, status, time.time()))
+        self.db.commit()
+        return int(cur.lastrowid)
+
+    def get_block(self, bid: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM blocks WHERE id=?", (bid,)).fetchone()
+
+    def update_block(self, bid: int, **changes) -> None:
+        self.db.execute(f"UPDATE blocks SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
+                        [*changes.values(), bid])
+        self.db.commit()
+
+    def blocks(self, *statuses: str) -> list[sqlite3.Row]:
+        statuses = statuses or ("approved",)
+        q = f"SELECT * FROM blocks WHERE status IN ({','.join('?' * len(statuses))}) ORDER BY start"
+        return list(self.db.execute(q, statuses))
+
+    def blocks_of(self, kind: str, item_id: int) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM blocks WHERE kind=? AND item_id=? ORDER BY start",
+                                    (kind, item_id)))

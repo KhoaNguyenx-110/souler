@@ -101,6 +101,13 @@ def fmt_dt(dt: datetime, *, with_year: bool = False) -> str:
     return s
 
 
+def fmt_minutes(m: int) -> str:
+    h, mm = divmod(int(m), 60)
+    if not h:
+        return f"{mm} phút"
+    return f"{h} giờ" + (f" {mm} phút" if mm else "")
+
+
 def fmt_until(now: datetime, dt: datetime) -> str:
     secs = (dt - now).total_seconds()
     past = secs < 0

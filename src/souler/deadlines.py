@@ -17,7 +17,8 @@ from zoneinfo import ZoneInfo
 from . import gcal
 from .store import DL_ACTIVE, DL_DELETED, DL_DONE, Deadline
 from .telegram import buttons
-from .timeplan import QuietHours, Reminder, WEEKDAYS, fmt_dt, fmt_until, parse_hhmm, reminder_schedule
+from .timeplan import (QuietHours, Reminder, WEEKDAYS, fmt_dt, fmt_minutes, fmt_until, parse_hhmm,
+                       reminder_schedule)
 
 if TYPE_CHECKING:
     from .app import Souler
@@ -30,8 +31,11 @@ DEADLINE_RULES = """\
 Current local time: {now} (timezone {tz}, {weekday}).
 If the owner's message is mainly asking to remember a deadline, due date, exam, appointment or anything they must
 finish by a certain time, do NOT answer normally. Reply with ONLY this block (JSON on one line inside the tags):
-<souler-deadline>{{"title": "...", "due": "YYYY-MM-DDTHH:MM", "notes": "...", "assumption": "..."}}</souler-deadline>
+<souler-deadline>{{"title": "...", "due": "YYYY-MM-DDTHH:MM", "notes": "...", "effort_min": 0, "assumption": "..."}}</souler-deadline>
 - title: short, in the owner's language. due: local time, 24h clock.
+- effort_min: your realistic estimate of the total minutes of work / study the owner needs before the deadline
+  (e.g. a 10-page report ~ 360, preparing for an exam ~ 600); 0 if no preparation is needed (e.g. an appointment).
+  Souler uses it to schedule work sessions in their free time; the owner can correct it.
 - No time of day given: use 23:59 of that day and say so in "assumption".
 - Be careful with "12h AM", "12 giờ đêm", "nửa đêm": decide the exact date and hour and explain your reading
   in "assumption" (e.g. "12h AM ngày 17/12 = 00:00 ngày 17/12, tức nửa đêm giữa 16 và 17").
@@ -57,10 +61,12 @@ class Proposal:
     assumption: str = ""
     existing_id: int | None = None  # sửa một deadline đã có
     created: float = field(default_factory=time.time)
+    effort_min: int = 0             # thời gian cần để làm (phút)
 
     def as_json(self) -> str:
         return json.dumps({"title": self.title, "due": self.due.strftime("%Y-%m-%dT%H:%M"),
-                           "notes": self.notes, "assumption": self.assumption}, ensure_ascii=False)
+                           "notes": self.notes, "effort_min": self.effort_min, "assumption": self.assumption},
+                          ensure_ascii=False)
 
 
 def parse_tag(text: str, tz: ZoneInfo) -> Proposal | None:
@@ -79,7 +85,12 @@ def parse_tag(text: str, tz: ZoneInfo) -> Proposal | None:
     title = str(data.get("title") or "").strip()
     if not title:
         return None
-    return Proposal(title, due, str(data.get("notes") or "").strip(), str(data.get("assumption") or "").strip())
+    try:
+        effort = max(0, int(data.get("effort_min") or 0))
+    except (TypeError, ValueError):
+        effort = 0
+    return Proposal(title, due, str(data.get("notes") or "").strip(), str(data.get("assumption") or "").strip(),
+                    effort_min=effort)
 
 
 class DeadlineService:
@@ -113,6 +124,10 @@ class DeadlineService:
                  f"⏰ Hạn: {fmt_dt(p.due, with_year=True)} ({fmt_until(now, p.due)})"]
         if p.notes:
             lines.append(f"📝 {p.notes}")
+        if p.effort_min:
+            lines.append(f"⏱ Ước lượng thời gian làm: {fmt_minutes(p.effort_min)} (Souler xếp vào giờ trống)")
+        else:
+            lines.append("⏱ Không cần xếp giờ làm (nếu cần, bấm Sửa và nói \"cần khoảng 3 giờ\")")
         if p.assumption:
             lines.append(f"❓ Cách mình hiểu: {p.assumption}")
         if p.due <= now:
@@ -179,7 +194,7 @@ class DeadlineService:
         if not dl or dl.status != DL_ACTIVE:
             await self.app.notify("Không thấy deadline đó. Gửi /deadlines để xem số.")
             return
-        base = Proposal(dl.title, dl.due_dt, dl.notes, existing_id=dl.id)
+        base = Proposal(dl.title, dl.due_dt, dl.notes, existing_id=dl.id, effort_min=dl.effort_min)
         if not text:
             token = secrets.token_hex(4)
             self.proposals[token] = base
@@ -219,10 +234,10 @@ class DeadlineService:
         offsets = list(self.cfg.reminder_offsets)
         if p.existing_id and (dl := self.store.get_deadline(p.existing_id)):
             dl = self.store.update_deadline(dl, title=p.title, due=p.due.isoformat(), notes=p.notes,
-                                            gcal_dirty=1, overdue_sent=0)
+                                            gcal_dirty=1, overdue_sent=0, effort_min=p.effort_min)
             self.store.clear_reminders(dl.id)
         else:
-            dl = self.store.add_deadline(p.title, p.due.isoformat(), p.notes, offsets)
+            dl = self.store.add_deadline(p.title, p.due.isoformat(), p.notes, offsets, p.effort_min)
         for r in self.schedule(p.due, dl.offset_list):  # mốc đã qua thì không nhắc dồn
             if r.at <= now:
                 self.store.mark_reminder(dl.id, r.key)
@@ -239,6 +254,7 @@ class DeadlineService:
             await self.app.notify("Không thấy deadline đó.")
             return
         self.store.update_deadline(dl, status=DL_DONE, gcal_dirty=1)
+        self.app.timetable._cancel_future_blocks("deadline", dl.id)
         await self.sync_one(dl)
         await self.app.notify(f"Tuyệt! Đã đánh dấu xong: {dl.title}")
 
@@ -248,6 +264,7 @@ class DeadlineService:
             await self.app.notify("Không thấy deadline đó.")
             return
         self.store.update_deadline(dl, status=DL_DELETED, gcal_dirty=1)
+        self.app.timetable._cancel_future_blocks("deadline", dl.id)
         await self.sync_one(dl)
         await self.app.notify(f"Đã xoá deadline #{dl.id}: {dl.title}")
 
@@ -258,7 +275,8 @@ class DeadlineService:
             return "Chưa có deadline nào. Cứ nhắn tự nhiên, ví dụ: \"Thứ 6 tuần sau 17h nộp báo cáo X\"."
         lines = ["Deadline đang theo dõi:"]
         for d in items:
-            lines.append(f"#{d.id} {d.title}\n    {fmt_dt(d.due_dt)} · {fmt_until(now, d.due_dt)}")
+            effort = f" · cần {fmt_minutes(d.effort_min)}" if d.effort_min else ""
+            lines.append(f"#{d.id} {d.title}\n    {fmt_dt(d.due_dt)} · {fmt_until(now, d.due_dt)}{effort}")
         lines.append("\n/done <số> khi xong · /sua <số> [nội dung] để sửa · /xoa <số> để xoá")
         return "\n".join(lines)
 
@@ -288,6 +306,9 @@ class DeadlineService:
         if week:
             lines.append("\n7 ngày tới:")
             lines += [f"- {fmt_dt(d.due_dt)}: {d.title}" for d in week]
+        timetable = getattr(self.app, "timetable", None)
+        if timetable is not None:
+            lines += timetable.brief_lines(now)
         return "\n".join(lines)
 
     def _next_wake(self, now: datetime) -> datetime | None:

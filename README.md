@@ -24,6 +24,26 @@ Google Calendar API, **Publish app** để quyền không hết hạn sau 7 ngà
 `D:\Souler\souler-data\google-client.json`, rồi chạy `.venv\Scripts\souler google-setup`.
 Chưa kết nối thì Souler vẫn nhắc qua Telegram.
 
+## Thời gian biểu
+
+- **Lịch học:** gửi file PDF thời khoá biểu (bản có chữ, có bảng giờ của từng tiết) vào chat với bot.
+  Souler tự lấy chữ trong PDF (Claude không được mở file), nhờ Claude đổi tiết ra giờ, rồi đọc lại cho bạn
+  bấm Lưu / Sửa / Bỏ. PDF mới thay toàn bộ lịch học cũ. Xem lại: `/lichhoc`.
+- **Giờ bận khác:** nhắn tự nhiên ("thứ 7 này 14h-17h mình bận", "tối thứ 3 hằng tuần làm thêm 18h-22h")
+  hoặc `/ban <nội dung>`. Xoá: `/xoa b<số>`.
+- **Việc từ từ** (không có hạn): "khi nào rảnh thì dọn phòng" hoặc `/viec <nội dung>`; `/viec` xem danh sách;
+  `/done v<số>`, `/sua v<số>`, `/xoa v<số>`.
+- **Thời lượng:** mỗi deadline và việc từ từ có thời gian làm do Souler đoán (ghi trong tin xác nhận), bạn sửa
+  nếu sai (`/sua <số> cần 3 giờ`).
+- **Cách xếp** (bằng code, không tốn lượt Claude): trừ lịch học (+30 phút đi lại mỗi đầu), giờ bận, giờ ngủ;
+  deadline hạn gần xếp trước, càng sớm càng tốt; khung ≤ 90 phút, nghỉ ≥ 15 phút, ≤ 4 giờ/ngày (ngày sát hạn được
+  vượt, có ⚡ cảnh báo; không kịp thì ❗ báo thiếu bao nhiêu). Việc từ từ: một khung ≤ 60 phút/ngày.
+- **Duyệt:** 21:00 gửi lịch ngày mai (Duyệt / Sửa / Bỏ qua). Bản tin 7:00 kèm lịch hôm nay; chưa duyệt thì
+  gửi đề xuất. `/lich`, `/lich mai`, `/lich lai [mai]` (xếp lại).
+- **Nhắc:** trước 10 phút mỗi khung, nút Đã làm / Bỏ lỡ. Không bấm = coi như chưa làm (tối xếp lại).
+  Bỏ lỡ = tự xếp lại vào giờ trống còn lại hôm nay và báo.
+- Thông số ở phần "Thời gian biểu" trong `config.toml`.
+
 ## Souler làm gì
 
 - `/task <dự án> <việc cần làm>`: Souler tạo nhánh git `souler/task-<số>` trong dự án, chạy Claude Code

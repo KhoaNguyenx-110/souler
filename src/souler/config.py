@@ -55,6 +55,15 @@ quiet_hours = '23:00-07:00'
 quiet_shift_to = '22:30'
 # Giờ gửi bản tin 24 giờ tới mỗi sáng.
 brief_time = '07:00'
+
+# --- Thời gian biểu ---
+plan_time = '21:00'            # gửi lịch ngày mai để duyệt
+travel_minutes = 30            # chừa đi lại trước và sau mỗi buổi học
+block_max_minutes = 90         # mỗi khung làm việc dài tối đa
+break_minutes = 15             # nghỉ tối thiểu giữa hai khung
+daily_max_minutes = 240        # tối đa mỗi ngày (ngày sát hạn được vượt, có cảnh báo)
+todo_daily_minutes = 60        # việc từ từ: tối đa một khung mỗi ngày
+block_remind_minutes = 10      # nhắc trước mỗi khung
 """
 
 SECRETS_TEMPLATE = """\
@@ -95,6 +104,13 @@ class Config:
     quiet_hours: str = "23:00-07:00"
     quiet_shift_to: str = "22:30"
     brief_time: str = "07:00"
+    plan_time: str = "21:00"
+    travel_minutes: int = 30
+    block_max_minutes: int = 90
+    break_minutes: int = 15
+    daily_max_minutes: int = 240
+    todo_daily_minutes: int = 60
+    block_remind_minutes: int = 10
     # Lệnh gọi Claude Code. Để None thì tự tìm claude.exe (test có thể thay bằng Claude giả).
     claude_cmd: list[str] | None = None
 
@@ -182,9 +198,13 @@ def load_config(data_dir: Path | None = None) -> Config:
             cfg.chat_model = str(raw["chat_model"] or "")
         if "blocked_projects" in raw:
             cfg.blocked_projects = [str(x) for x in raw["blocked_projects"]]
-        for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time"):
+        for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time", "plan_time"):
             if key in raw:
                 setattr(cfg, key, str(raw[key]))
+        for key in ("travel_minutes", "block_max_minutes", "break_minutes", "daily_max_minutes",
+                    "todo_daily_minutes", "block_remind_minutes"):
+            if key in raw:
+                setattr(cfg, key, int(raw[key]))
         if "reminder_offsets" in raw:
             cfg.reminder_offsets = [str(x) for x in raw["reminder_offsets"]][:5]
     env = _read_env(cfg.secrets_file)
