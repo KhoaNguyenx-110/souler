@@ -34,6 +34,17 @@ class TelegramError(RuntimeError):
     pass
 
 
+def send_now(token: str, chat_id: int, text: str, timeout: float = 4.0) -> bool:
+    """Gửi một tin ĐỒNG BỘ, thời hạn ngắn: dùng lúc máy sắp tắt/ngủ (không chờ được vòng asyncio)."""
+    try:
+        r = httpx.post(f"https://api.telegram.org/bot{token}/sendMessage",
+                       json={"chat_id": chat_id, "text": split_text(text)[0]}, timeout=timeout)
+        return r.status_code == 200
+    except httpx.HTTPError as e:
+        log.warning("send_now: lỗi mạng %s", type(e).__name__)  # không ghi URL vì có token
+        return False
+
+
 class Telegram:
     def __init__(self, token: str, client: httpx.AsyncClient | None = None):
         if not token:

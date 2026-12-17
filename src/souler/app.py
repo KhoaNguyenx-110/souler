@@ -6,9 +6,11 @@ import asyncio
 import json
 import logging
 import secrets
+import sys
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -16,14 +18,15 @@ from . import approvals, gitops
 from .claude_runner import CANCELLED, COMPLETED, TIMEOUT, RunResult, run_claude, write_claude_settings
 from .config import Config, is_within
 from .deadlines import DeadlineService, parse_tag
-from .timeplan import fmt_offset, parse_offset
+from .timeplan import WEEKDAYS, fmt_dt, fmt_offset, fmt_until, parse_offset
 from .mailer import send_mail
-from .power import keep_awake
+from .power import KEEPER, AwakeKeeper, PowerStatus, keep_awake, logon_time, power_status
+from .presence import AWAY, CANCELLED, LOGOFF, SHUTDOWN, SLEEP, SessionWatcher
 from .report import (CHAT_SYSTEM_PROMPT, SOULER_LABEL, TASK_SYSTEM_PROMPT, build_report, fmt_duration,
                      fmt_rate_limit, model_label)
-from .store import (CANCELLED as T_CANCELLED, DONE, FAILED, FINISHED, QUEUED, RUNNING, STATUS_VI,
+from .store import (CANCELLED as T_CANCELLED, DL_ACTIVE, DONE, FAILED, FINISHED, QUEUED, RUNNING, STATUS_VI,
                     WAIT_CONTINUE, Store, Task)
-from .telegram import TelegramError, buttons
+from .telegram import TelegramError, buttons, send_now
 
 log = logging.getLogger("souler")
 
@@ -83,7 +86,10 @@ Mailer = Callable[[Config, str, str], None]
 
 class Souler:
     def __init__(self, cfg: Config, tg, store: Store, *, runner: Runner = run_claude,
-                 mailer: Mailer = send_mail, clock=None, calendar=None):
+                 mailer: Mailer = send_mail, clock=None, calendar=None,
+                 power_probe: Callable[[], PowerStatus] = power_status,
+                 logon_probe: Callable[[], object] = logon_time,
+                 keeper: AwakeKeeper = KEEPER, sender_now: Callable[[str], bool] | None = None):
         self.cfg = cfg
         self.tg = tg
         self.store = store
@@ -107,6 +113,13 @@ class Souler:
             pass
         self._bg: set[asyncio.Task] = set()
         self.deadlines = DeadlineService(self, clock=clock, calendar=calendar)
+        self.power_probe = power_probe
+        self.logon_probe = logon_probe
+        self.keeper = keeper
+        self.sender_now = sender_now or self._send_now
+        self.last_ac: bool | None = None
+        self._ready_task: asyncio.Task | None = None
+        self.watcher: SessionWatcher | None = None
 
     # ------------------------------------------------------------------ vòng chạy chính
     async def run(self) -> None:
@@ -117,8 +130,137 @@ class Souler:
             await self.tg.set_commands(COMMANDS)
         except TelegramError as e:
             log.warning("setMyCommands: %s", e)
-        await self.notify("Souler đã khởi động trên máy ở nhà. Gửi /help để xem lệnh.")
-        await asyncio.gather(self.poll_loop(), self.worker_loop(), self.approvals_loop(), self.deadline_loop())
+        self.power_check(announce=False)  # giữ máy thức ngay nếu đang cắm sạc
+        self.start_ready("start")
+        self.start_watcher()
+        await asyncio.gather(self.poll_loop(), self.worker_loop(), self.approvals_loop(), self.deadline_loop(),
+                             self.power_loop())
+
+    # ------------------------------------------------------------------ sẵn sàng / nguồn điện / tắt máy
+    def start_ready(self, reason: str) -> None:
+        """Báo 'sẵn sàng nhận task' (gửi lại tới khi được, vì lúc mới bật máy có thể chưa có mạng)."""
+        if self._ready_task and not self._ready_task.done():
+            self._ready_task.cancel()
+        self._ready_task = self._spawn(self.announce_ready(reason))
+
+    async def announce_ready(self, reason: str, retry_delay: float = 5.0) -> None:
+        if not self.cfg.owner_chat_id:
+            return
+        delay = retry_delay
+        while await self.notify(self.ready_text(reason)) is None:
+            log.info("Chưa gửi được tin sẵn sàng, thử lại sau %ss", delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+    def ready_text(self, reason: str) -> str:
+        now = self.deadlines.clock()
+        lines = [f"✅ Souler đã sẵn sàng nhận task ({now:%H:%M} {WEEKDAYS[now.weekday()]} {now:%d/%m})"]
+        if reason == "wake":
+            lines.append("- Máy vừa thức dậy sau khi ngủ.")
+        else:
+            logon = self.logon_probe()
+            if logon is not None:
+                logon = logon.astimezone(now.tzinfo)
+                if (now - logon).total_seconds() <= 10 * 60:
+                    lines.append(f"- Máy vừa bật (đăng nhập Windows lúc {logon:%H:%M}).")
+                else:
+                    lines.append(f"- Souler vừa khởi động lại (máy đã bật từ {fmt_dt(logon)}).")
+            else:
+                lines.append("- Souler vừa khởi động.")
+        lines.append("- " + self.power_line(self.power_probe()))
+        lines += ["- " + x for x in self.pending_task_lines()]
+        lines.append("- " + self.deadline_line(now))
+        lines.append("Gửi /help để xem lệnh.")
+        return "\n".join(lines)
+
+    @staticmethod
+    def power_line(st: PowerStatus) -> str:
+        if not st.has_battery:
+            return "Máy cắm điện trực tiếp (không có pin)." if st.ac is not False else "Không đọc được nguồn điện."
+        if st.ac is False:
+            return (f"Pin {st.battery}%, CHƯA cắm sạc: máy sẽ tự ngủ sau một lúc không dùng và Souler mất liên lạc. "
+                    "Nhờ người nhà cắm sạc nhé.")
+        return f"Pin {st.battery}%, đang cắm sạc: Souler giữ máy không tự ngủ."
+
+    def pending_task_lines(self) -> list[str]:
+        out = []
+        cont = self.store.by_status(WAIT_CONTINUE)
+        if cont:
+            out.append("Task chờ bạn bảo tiếp tục: " + ", ".join(f"#{t.id} ({t.project})" for t in cont)
+                       + ". Gửi /continue <số> hoặc /end <số>.")
+        queued = self.store.by_status(QUEUED)
+        if queued:
+            out.append("Task trong hàng chờ, sẽ làm ngay: " + ", ".join(f"#{t.id}" for t in queued) + ".")
+        return out or ["Không có task nào dở dang."]
+
+    def deadline_line(self, now) -> str:
+        soon = [d for d in self.store.deadlines(DL_ACTIVE) if now < d.due_dt <= now + timedelta(hours=24)]
+        if not soon:
+            return "Không có deadline nào trong 24 giờ tới."
+        return "Deadline 24 giờ tới: " + "; ".join(f"{d.title} ({fmt_dt(d.due_dt)}, {fmt_until(now, d.due_dt)})"
+                                                    for d in soon)
+
+    async def power_loop(self) -> None:
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await self.power_check_and_notify()
+            except Exception:  # noqa: BLE001
+                log.exception("power_loop")
+
+    def power_check(self, announce: bool = True) -> str | None:
+        """Cắm sạc thì giữ máy thức. Trả về câu báo nếu vừa rút/cắm sạc (máy có pin)."""
+        st = self.power_probe()
+        on_ac = st.ac is not False
+        self.keeper.set("ac", on_ac)
+        changed = self.last_ac is not None and on_ac != self.last_ac
+        self.last_ac = on_ac
+        if not (announce and changed and st.has_battery):
+            return None
+        if on_ac:
+            return f"🔌 Máy đã được cắm sạc (pin {st.battery}%). Souler giữ máy không tự ngủ."
+        return (f"⚠️ Máy vừa rút sạc (pin {st.battery}%). Chạy pin thì máy sẽ tự ngủ sau một lúc không dùng "
+                "và Souler mất liên lạc, trừ lúc đang làm task.")
+
+    async def power_check_and_notify(self) -> None:
+        text = self.power_check()
+        if text:
+            await self.notify(text)
+
+    def ending_text(self, kind: str) -> str:
+        if kind == AWAY:
+            return ("🌙 Máy vào Away Mode (thường do bấm Sleep): màn hình tắt nhưng máy VẪN CHẠY, "
+                    "Souler vẫn nhận task bình thường.")
+        if kind == CANCELLED:
+            return "Máy không tắt nữa (lệnh tắt đã bị huỷ). Souler vẫn nhận task."
+        head = {SHUTDOWN: "⚠️ Máy đang tắt (hoặc khởi động lại), Souler ngừng nhận task.",
+                LOGOFF: "⚠️ Windows đang đăng xuất, Souler ngừng nhận task.",
+                SLEEP: "😴 Máy sắp ngủ, Souler tạm ngừng nhận task tới khi máy thức dậy."}.get(
+                    kind, "⚠️ Souler sắp ngừng nhận task.")
+        if self.current:
+            head += (f"\nTask #{self.current.id} đang chạy sẽ bị dừng giữa chừng"
+                     + ("; khi máy thức dậy Souler làm tiếp." if kind == SLEEP
+                        else "; lần sau bật máy, Souler báo để bạn /continue."))
+        return head
+
+    def _send_now(self, text: str) -> bool:
+        if not self.cfg.owner_chat_id or not self.cfg.telegram_token:
+            return False
+        return send_now(self.cfg.telegram_token, self.cfg.owner_chat_id, f"{SOULER_LABEL}\n{text}")
+
+    def on_session_ending(self, kind: str) -> None:
+        """Chạy trên luồng của SessionWatcher, phải xong trong vài giây."""
+        ok = self.sender_now(self.ending_text(kind))
+        log.info("Báo %s qua Telegram: %s", kind, "đã gửi" if ok else "không gửi được")
+
+    def start_watcher(self) -> None:
+        if sys.platform != "win32" or self.watcher:
+            return
+        loop = asyncio.get_running_loop()
+        self.watcher = SessionWatcher(
+            on_ending=self.on_session_ending,
+            on_resume=lambda: loop.call_soon_threadsafe(self.start_ready, "wake"))
+        self.watcher.start()
 
     async def deadline_loop(self) -> None:
         while True:
@@ -524,7 +666,7 @@ class Souler:
         system = TASK_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir, branch=task.branch,
                                            limit=f"{self.cfg.task_limit_minutes:g}")
         log_file = self.cfg.logs_dir / f"task-{task.id}-run-{run_no}.jsonl"
-        with keep_awake():
+        with keep_awake(self.keeper):
             run = await self.runner(
                 self.cfg, prompt, cwd=path, session_id=task.session_id, resume=job.resume,
                 system_prompt=system, time_limit_s=limit_s,

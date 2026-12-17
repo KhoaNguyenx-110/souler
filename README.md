@@ -61,8 +61,19 @@ Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu/mật kh
 7. Tự chạy cùng Windows (tuỳ chọn):
    `powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1 -On` (tắt: `-Off`).
 
-**Quan trọng:** máy phải bật và không ngủ thì mới nhận được task. Vào *Settings → System → Power* đặt
-*Sleep* = *Never* khi cắm sạc. Trong lúc chạy task, Souler tự giữ máy không ngủ.
+**Quan trọng:** máy phải bật và không ngủ thì mới nhận được task.
+
+## Sẵn sàng, giữ máy thức, báo tắt máy
+
+- Souler khởi động (sau khi đăng nhập Windows) là nhắn Telegram **"✅ Souler đã sẵn sàng nhận task"**, kèm:
+  máy vừa bật hay chỉ Souler khởi động lại, pin và sạc, task dở dang, deadline trong 24 giờ tới.
+  Chưa có mạng thì Souler thử gửi lại tới khi được. Máy ngủ rồi thức dậy cũng báo lại.
+- **Giữ máy thức:** khi **cắm sạc**, Souler chặn máy tự ngủ (màn hình vẫn tự tắt). Khi chạy pin thì máy ngủ
+  bình thường, trừ lúc đang làm task. Không đổi cài đặt Windows; tắt Souler là máy ngủ như cũ.
+  Rút/cắm sạc thì Souler báo. Gập nắp laptop vẫn có thể làm máy ngủ (tuỳ cài đặt "khi gập nắp" của Windows).
+- **Báo tắt máy:** Windows sắp tắt / khởi động lại / đăng xuất / ngủ thì Souler gửi một tin ngắn
+  (cố gắng trong vài giây Windows cho phép; mất điện đột ngột thì không kịp báo).
+- Người nhà bật máy giúp: bật máy, đăng nhập Windows, chờ tin "sẵn sàng" là giao task được.
 
 ## Model và nhãn tin nhắn
 
