@@ -1,4 +1,9 @@
-"""Các thao tác git Souler tự làm (Claude Code không được đổi nhánh/push)."""
+"""Các thao tác git Souler tự làm (Claude Code không được đổi nhánh/push).
+
+Khi có tài khoản task riêng, mọi lệnh git trong dự án chạy dưới tài khoản đó (set_runner):
+task sửa được .git/hooks và .git/config của dự án, nếu Souler chạy git bằng tài khoản của chủ
+thì hook/cấu hình đó sẽ chạy với quyền của chủ.
+"""
 
 from __future__ import annotations
 
@@ -6,26 +11,46 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 _NOWIN = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+
+# (argv bắt đầu bằng "git", thư mục chạy) -> (mã thoát, stdout, stderr)
+Runner = Callable[[list[str], Path], tuple[int, str, str]]
+
+
+def _local(args: list[str], cwd: Path) -> tuple[int, str, str]:
+    p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       creationflags=_NOWIN, cwd=str(cwd) if cwd.is_dir() else None)
+    return p.returncode, p.stdout, p.stderr
+
+
+_runner: Runner = _local
+
+
+def set_runner(runner: Runner | None) -> None:
+    global _runner
+    _runner = runner or _local
 
 
 class GitError(RuntimeError):
     pass
 
 
-def git(repo: Path, *args: str, check: bool = True) -> str:
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", creationflags=_NOWIN)
-    if check and p.returncode != 0:
-        raise GitError(f"git {' '.join(args)}: {(p.stderr or p.stdout).strip()}")
-    return p.stdout.strip()
+def _run(repo: Path, args: tuple[str, ...], local: bool = False) -> tuple[int, str, str]:
+    return (_local if local else _runner)(["git", "-C", str(repo), *args], repo)
+
+
+def git(repo: Path, *args: str, check: bool = True, local: bool = False) -> str:
+    code, out, err = _run(repo, args, local)
+    if check and code != 0:
+        raise GitError(f"git {' '.join(args)}: {(err or out).strip()}")
+    return out.strip()
 
 
 def is_repo(path: Path) -> bool:
-    p = subprocess.run(["git", "-C", str(path), "rev-parse", "--is-inside-work-tree"],
-                       capture_output=True, text=True, creationflags=_NOWIN)
-    return p.returncode == 0 and p.stdout.strip() == "true"
+    code, out, _ = _run(path, ("rev-parse", "--is-inside-work-tree"))
+    return code == 0 and out.strip() == "true"
 
 
 def repo_root(path: Path) -> Path:
@@ -33,8 +58,7 @@ def repo_root(path: Path) -> Path:
 
 
 def has_commits(repo: Path) -> bool:
-    return subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
-                          capture_output=True, creationflags=_NOWIN).returncode == 0
+    return _run(repo, ("rev-parse", "--verify", "HEAD"))[0] == 0
 
 
 def current_branch(repo: Path) -> str:
@@ -47,9 +71,11 @@ def is_dirty(repo: Path) -> bool:
 
 
 def init_repo(repo: Path) -> None:
-    git(repo, "init")
-    git(repo, "add", "-A")
-    git(repo, "commit", "--allow-empty", "-m", "Khởi tạo (Souler tạo git để làm task trên nhánh riêng)")
+    # Chạy bằng tài khoản của chủ: .git mới thuộc về chủ (git của chủ không báo "dubious ownership"),
+    # và repo mới tinh chưa có hook / cấu hình nào do task cài vào.
+    git(repo, "init", local=True)
+    git(repo, "add", "-A", local=True)
+    git(repo, "commit", "--allow-empty", "-m", "Khởi tạo (Souler tạo git để làm task trên nhánh riêng)", local=True)
 
 
 def head_sha(repo: Path) -> str:
@@ -58,8 +84,7 @@ def head_sha(repo: Path) -> str:
 
 def checkout_new_branch(repo: Path, branch: str) -> None:
     """Tạo nhánh mới từ HEAD hiện tại (mang theo thay đổi chưa commit nếu có)."""
-    exists = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", f"refs/heads/{branch}"],
-                            capture_output=True, creationflags=_NOWIN).returncode == 0
+    exists = _run(repo, ("rev-parse", "--verify", f"refs/heads/{branch}"))[0] == 0
     if exists:
         git(repo, "checkout", branch)
     else:

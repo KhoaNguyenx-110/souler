@@ -15,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import approvals, gitops
+from . import agent, approvals, gitops
 from .claude_runner import CANCELLED, COMPLETED, TIMEOUT, RunResult, run_claude, write_claude_settings
 from .config import Config, is_within
 from .deadlines import DeadlineService, parse_tag
@@ -115,7 +115,9 @@ class Souler:
         self.current_started = 0.0
         self.cancel_event: asyncio.Event | None = None
         self.approval_msgs: dict[str, tuple[int, str]] = {}  # rid -> (message_id, mô tả)
+        self.approval_where: dict[str, tuple[Path, Path]] = {}  # rid -> (req_dir, ans_dir)
         self.answered: set[str] = set()
+        self.as_agent = agent.enabled(cfg)  # /task chạy dưới tài khoản Windows riêng
         self.confirms: dict[str, dict] = {}  # token -> việc chờ xác nhận
         self.chat_lock = asyncio.Lock()
         self.last_rate_limit: dict | None = None
@@ -141,6 +143,8 @@ class Souler:
     async def run(self) -> None:
         self.cfg.ensure_dirs()
         write_claude_settings(self.cfg)
+        if self.as_agent:
+            await self.prepare_agent()
         self._recover()
         try:
             await self.tg.set_commands(COMMANDS)
@@ -290,12 +294,32 @@ class Souler:
                 log.exception("timetable tick")
             await asyncio.sleep(30)
 
+    async def prepare_agent(self) -> None:
+        """Cập nhật thư mục .souler-agent (hook.json, bản claude.exe...) và cho git chạy dưới tài khoản task."""
+        try:
+            notes = await asyncio.to_thread(agent.prepare_files, self.cfg)
+            for n in notes:
+                log.info("Tài khoản task: %s", n)
+        except Exception:  # noqa: BLE001 - task sẽ báo lỗi rõ khi chạy
+            log.exception("Chuẩn bị thư mục tài khoản task lỗi")
+        gitops.set_runner(agent.AgentLauncher(self.cfg).git_runner())
+
+    def approval_channels(self) -> list[tuple[Path, Path]]:
+        """(thư mục yêu cầu, thư mục câu trả lời) mà hook có thể dùng."""
+        ch = [(self.cfg.approvals_dir, self.cfg.approvals_dir)]
+        if self.as_agent:
+            lay = agent.Layout.of(self.cfg)
+            ch.append((lay.req_dir, lay.ans_dir))
+        return ch
+
     def _recover(self) -> None:
-        for f in self.cfg.approvals_dir.glob("*.json"):
-            try:
-                f.unlink()
-            except OSError:
-                pass
+        for req_dir, ans_dir in self.approval_channels():
+            for d in {req_dir, ans_dir}:
+                for f in d.glob("*.json"):
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
         for t in self.store.by_status(RUNNING):
             self.store.update(t, status=WAIT_CONTINUE,
                               last_report="Souler bị tắt giữa chừng khi đang chạy task này.")
@@ -515,7 +539,7 @@ class Souler:
         lines = []
         for n in names:
             p = self.cfg.allowed_root / n
-            mark = "git" if gitops.is_repo(p) else "chưa có git"
+            mark = "git" if (p / ".git").exists() else "chưa có git"
             lines.append(f"- {n} ({mark})")
         return "Dự án trong " + str(self.cfg.allowed_root) + ":\n" + "\n".join(lines)
 
@@ -609,7 +633,8 @@ class Souler:
         kind, _, rest = data.partition(":")
         if kind == "ap":
             rid, _, yn = rest.partition(":")
-            ok = approvals.answer(self.cfg.approvals_dir, rid, yn == "y")
+            req_dir, ans_dir = self.approval_where.get(rid, (self.cfg.approvals_dir, self.cfg.approvals_dir))
+            ok = approvals.answer(req_dir, rid, yn == "y", ans_dir=ans_dir)
             self.answered.add(rid)
             desc = self.approval_msgs.get(rid, (0, ""))[1]
             if ok:
@@ -669,8 +694,16 @@ class Souler:
             await asyncio.sleep(1)
 
     async def check_approvals(self) -> None:
-        d = self.cfg.approvals_dir
-        pending = {r.id: r for r in approvals.pending_requests(d)}
+        pending = {}
+        for req_dir, ans_dir in self.approval_channels():
+            for r in approvals.pending_requests(req_dir):
+                pending[r.id] = r
+                self.approval_where[r.id] = (req_dir, ans_dir)
+            if ans_dir != req_dir:
+                approvals.cleanup_answers(req_dir, ans_dir)
+        for rid in list(self.approval_where):
+            if rid not in pending and rid not in self.approval_msgs:
+                self.approval_where.pop(rid, None)
         for rid, req in pending.items():
             if rid in self.approval_msgs:
                 continue
@@ -685,6 +718,7 @@ class Souler:
                 if rid not in self.answered and mid and self.cfg.owner_chat_id:
                     await self.tg.edit(self.cfg.owner_chat_id, mid, f"{SOULER_LABEL}\n{desc}\n\n→ Hết giờ, đã tự từ chối.")
                 self.answered.discard(rid)
+                self.approval_where.pop(rid, None)
 
     # ------------------------------------------------------------------ chạy task
     async def worker_loop(self) -> None:
@@ -750,12 +784,13 @@ class Souler:
         system = TASK_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir, branch=task.branch,
                                            limit=f"{self.cfg.task_limit_minutes:g}")
         log_file = self.cfg.logs_dir / f"task-{task.id}-run-{run_no}.jsonl"
+        agent_kw = {"as_agent": True} if self.as_agent else {}
         with keep_awake(self.keeper):
             run = await self.runner(
                 self.cfg, prompt, cwd=path, session_id=task.session_id, resume=job.resume,
                 system_prompt=system, time_limit_s=limit_s,
                 extra_env={"SOULER_TASK_ID": str(task.id), "SOULER_MODE": "task"},
-                log_file=log_file, cancel_event=self.cancel_event)
+                log_file=log_file, cancel_event=self.cancel_event, **agent_kw)
         self.remember_rate(run)
         if job.resume and run.status != COMPLETED and "No conversation found" in run.error:
             run.error += "\n(Không tìm thấy phiên cũ để chạy tiếp; hãy giao lại task mới với mô tả phần còn thiếu.)"

@@ -66,6 +66,8 @@ _RISKY_SHELL_RE = [(re.compile(p, re.IGNORECASE), why) for p, why in _RISKY_SHEL
 
 # Đường dẫn tuyệt đối trong lệnh shell: C:\..., D:/..., /c/..., ~, %USERPROFILE%, $HOME, $env:
 _ABS_PATH_RE = re.compile(r"(?<![\w])([a-zA-Z]):[\\/][^\s\"'`;|&<>]*|(?<![\w/])/([a-zA-Z])/[^\s\"'`;|&<>]*")
+# .claude/settings.json, .claude/settings.local.json: có thể đặt disableAllHooks để tắt hook của Souler.
+_CLAUDE_SETTINGS_RE = re.compile(r"(?:^|[/\s\"'=(])\.claude/settings(?:\.local)?\.json", re.IGNORECASE)
 _HOME_RE = re.compile(r"(^|[\s\"'=(])~[\\/]|%userprofile%|%appdata%|%localappdata%|\$home\b|\$env:|\$\{?home\}?", re.IGNORECASE)
 
 
@@ -183,6 +185,8 @@ def decide(tool_name: str, tool_input: dict, *, cwd: str, allowed_root: Path, da
                                                     or any(is_within(p, target) for p in protected)):
             return Decision(DENY, f"Tìm kiếm trong {target} sẽ quét cả thư mục dữ liệu/được bảo vệ. "
                                   "Hãy tìm trong một thư mục dự án cụ thể.")
+        if tool_name in WRITE_TOOLS and _CLAUDE_SETTINGS_RE.search(target.replace("\\", "/")):
+            return Decision(DENY, "Không được sửa file settings của Claude Code (có thể tắt bộ luật của Souler).")
         guarded = next((p for p in protected if is_within(target, p)), None)
         if guarded is not None:
             if tool_name in WRITE_TOOLS:
@@ -213,6 +217,8 @@ def decide(tool_name: str, tool_input: dict, *, cwd: str, allowed_root: Path, da
             return Decision(DENY, f"Đường dẫn {covering[0]} bao trùm thư mục dữ liệu của Souler "
                                   "(ví dụ tìm kiếm cả thư mục cha): bị cấm. Hãy làm trong thư mục dự án.")
         reasons = [why for rx, why in _RISKY_SHELL_RE if rx.search(cmd)]
+        if _CLAUDE_SETTINGS_RE.search(cmd.replace("\\", "/")) or "disableallhooks" in low:
+            reasons.append("đụng tới settings của Claude Code (có thể tắt bộ luật của Souler)")
         outside = _shell_paths_outside(cmd, allowed_root, cwd)
         if outside:
             reasons.append("đụng tới đường dẫn ngoài thư mục được phép: " + ", ".join(outside[:3]))

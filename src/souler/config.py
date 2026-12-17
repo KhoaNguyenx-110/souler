@@ -45,6 +45,10 @@ chat_model = 'sonnet'
 
 # Các dự án không được giao task (tên thư mục con của allowed_root).
 blocked_projects = ['souler', 'souler-data', '.tools']
+
+# Tài khoản Windows riêng chạy /task (quyền hạn chế). Để trống = chạy dưới tài khoản của chủ.
+# `souler agent-setup` tự điền sau khi cài đặt và kiểm tra xong.
+task_account = ''
 """ + "\n" + """\
 # --- Deadline & nhắc nhở ---
 timezone = 'Asia/Ho_Chi_Minh'
@@ -96,6 +100,7 @@ class Config:
     model: str = "opus"        # task code
     chat_model: str = "sonnet"  # hỏi đáp, deadline
     blocked_projects: list[str] = field(default_factory=lambda: ["souler", "souler-data", ".tools"])
+    task_account: str = ""  # tài khoản Windows riêng cho /task; trống = tài khoản của chủ
     telegram_token: str = ""
     gmail_address: str = ""
     gmail_app_password: str = ""
@@ -198,6 +203,7 @@ def load_config(data_dir: Path | None = None) -> Config:
             cfg.chat_model = str(raw["chat_model"] or "")
         if "blocked_projects" in raw:
             cfg.blocked_projects = [str(x) for x in raw["blocked_projects"]]
+        cfg.task_account = str(raw.get("task_account", "") or "").strip()
         for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time", "plan_time"):
             if key in raw:
                 setattr(cfg, key, str(raw[key]))

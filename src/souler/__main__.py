@@ -6,6 +6,11 @@
   souler test-mail       gửi thử một mail báo cáo
   souler doctor          kiểm tra mọi thứ đã sẵn sàng chưa
   souler run             chạy Souler
+
+  souler agent-setup     tạo tài khoản Windows riêng cho /task và khoá quyền thư mục (hỏi quyền admin)
+  souler agent-token     lưu token Claude cho tài khoản task (lấy bằng `claude setup-token`)
+  souler agent-check     kiểm tra tài khoản task (--live: hỏi Claude một câu siêu nhỏ)
+  souler agent-off       tạm cho /task chạy lại dưới tài khoản của chủ
 """
 
 from __future__ import annotations
@@ -208,11 +213,158 @@ def cmd_doctor(cfg: Config, _args) -> int:
         print("[--] Google Calendar (tuỳ chọn): đã có google-client.json, chạy `souler google-setup` để kết nối")
     else:
         print("[--] Google Calendar (tuỳ chọn): chưa kết nối, Souler nhắc deadline qua Telegram")
+    if cfg.task_account:
+        for good, label, detail in _agent_probe(cfg):
+            line(good, f"Tài khoản task · {label}", detail)
+    else:
+        print("[--] Tài khoản task riêng: chưa bật, /task chạy dưới tài khoản của chủ (`souler agent-setup`)")
     print(f"Nhắc deadline trước: {', '.join(cfg.reminder_offsets)} · giờ yên tĩnh {cfg.quiet_hours} "
           f"· bản tin {cfg.brief_time} ({cfg.timezone})")
     print(f"\nGiới hạn mỗi lượt task: {cfg.task_limit_minutes:g} phút · chờ xin phép: {cfg.approval_wait_minutes:g} phút")
     print("Mọi thứ sẵn sàng." if ok else "Còn mục chưa xong (đánh dấu !!).")
     return 0 if ok else 1
+
+
+# ---------------------------------------------------------------- tài khoản task riêng
+def _projects(cfg: Config) -> list[str]:
+    blocked = {b.lower() for b in cfg.blocked_projects}
+    root = cfg.allowed_root
+    return sorted(p.name for p in root.iterdir()
+                  if p.is_dir() and not p.name.startswith(".") and p.name.lower() not in blocked) if root.is_dir() else []
+
+
+def _agent_probe(cfg: Config) -> list[tuple[bool, str, str]]:
+    from . import agent
+    try:
+        return agent.probe(cfg, _projects(cfg))
+    except Exception as e:  # noqa: BLE001
+        return [(False, "Chạy thử", f"{type(e).__name__}: {e}")]
+
+
+def _print_results(results: list[tuple[bool, str, str]]) -> bool:
+    ok = True
+    for good, label, detail in results:
+        ok &= good
+        print(f"[{'OK' if good else '!!'}] {label}" + (f": {detail}" if detail else ""))
+    return ok
+
+
+def _enable_agent(cfg: Config, user: str) -> None:
+    set_config_value(cfg, "task_account", f"'{user}'")
+    print(f"\nĐã bật: /task chạy dưới tài khoản {user}. Khởi động lại Souler để áp dụng "
+          "(tat-souler.cmd rồi bat-souler.cmd).")
+
+
+def _check_and_enable(cfg: Config, user: str, live: bool = False) -> int:
+    import dataclasses
+    probe_cfg = dataclasses.replace(cfg, task_account=user)
+    print("\nKiểm tra dưới tài khoản task:")
+    ok = _print_results(_agent_probe(probe_cfg))
+    if ok and live:
+        ok = _live_check(probe_cfg)
+    if not ok:
+        print("\nCòn mục chưa đạt (!!), chưa bật tài khoản task.")
+        return 1
+    if cfg.task_account != user:
+        _enable_agent(cfg, user)
+    else:
+        print(f"\nTài khoản task {user} đang bật và hoạt động đúng.")
+    return 0
+
+
+def _live_check(cfg: Config) -> bool:
+    import uuid
+
+    from .agent import Layout
+    from .claude_runner import COMPLETED, run_claude
+
+    print("... Hỏi Claude một câu siêu nhỏ dưới tài khoản task (model Haiku)")
+    r = asyncio.run(run_claude(cfg, "Reply with exactly: ok", cwd=Layout.of(cfg).home,
+                               session_id=str(uuid.uuid4()), time_limit_s=120, model="haiku",
+                               persist_session=False, as_agent=True,
+                               extra_env={"SOULER_TASK_ID": "check", "SOULER_MODE": "chat"}))
+    good = r.status == COMPLETED and not r.is_error
+    print(f"[{'OK' if good else '!!'}] Claude trả lời dưới tài khoản task: "
+          + (r.result_text.strip()[:80] if good else (r.error or r.result_text)[-400:]))
+    return good
+
+
+def cmd_agent_setup(cfg: Config, args) -> int:
+    if sys.platform != "win32":
+        print("Chỉ dùng trên Windows.")
+        return 1
+    from . import agent, winsec
+    from .config import hook_python
+
+    user = cfg.task_account or agent.DEFAULT_USER
+    print(f"1. Mật khẩu tài khoản {user}")
+    made = agent.ensure_password(user)
+    print("[OK] " + ("Đã tạo mật khẩu ngẫu nhiên, cất trong Windows Credential Manager"
+                     if made else "Đã có trong Windows Credential Manager"))
+    print(f"\n2. Thư mục {agent.Layout.of(cfg).root} (có thể mất một lúc khi chép claude.exe)")
+    for n in agent.prepare_files(cfg):
+        print(f"[OK] {n}")
+    print("[OK] hook.json, claude-settings.json, gitconfig")
+    if not args.skip_admin:
+        drives = [d for d in agent.other_fixed_drives() if not agent.drive_blocked(d, user)]
+        print("\n3. Phần cần quyền admin: Windows sẽ hiện hộp thoại UAC, bấm Yes.")
+        print("   Tạo tài khoản, ẩn khỏi màn hình đăng nhập, đặt quyền thư mục.")
+        if drives:
+            print(f"   Chặn tài khoản task trên ổ {', '.join(drives)}: bước này có thể mất vài phút.")
+        code = winsec.run_elevated(hook_python(), [
+            "-m", "souler", "--data", str(cfg.data_dir), "agent-elevated",
+            "--owner-sid", agent.current_user_sid(), "--drives", ",".join(drives)],
+            cwd=str(cfg.allowed_root))
+        log_path = agent.setup_log_file(cfg)
+        if log_path.exists():
+            print(log_path.read_text(encoding="utf-8").rstrip())
+        if code == -winsec.ERROR_CANCELLED:
+            print("!! Bạn đã bấm No trên hộp thoại UAC. Chạy lại `souler agent-setup` khi sẵn sàng.")
+            return 1
+        if code != 0:
+            print(f"!! Phần cần quyền admin chưa xong (mã {code}). Xem {log_path}")
+            return 1
+    return _check_and_enable(cfg, user)
+
+
+def cmd_agent_elevated(cfg: Config, args) -> int:
+    from . import agent
+    drives = [d for d in (args.drives or "").split(",") if d]
+    code = agent.elevated_setup(cfg, owner_sid=args.owner_sid, drives=drives)
+    import time
+    print("\nCửa sổ này tự đóng sau 5 giây.")
+    time.sleep(5)
+    return code
+
+
+def cmd_agent_token(cfg: Config, args) -> int:
+    import getpass
+
+    from . import agent
+    print("Dán token lấy từ `claude setup-token` (bắt đầu bằng sk-ant-), rồi Enter. Ký tự gõ vào không hiện.")
+    tok = getpass.getpass("Token: ").strip()
+    if tok.count("sk-ant-") > 1:  # ô nhập không hiện ký tự nên dễ dán hai lần
+        tok = "sk-ant-" + tok.rsplit("sk-ant-", 1)[1]
+        print("(Bạn đã dán nhiều token liền nhau: Souler giữ token cuối cùng.)")
+    if not tok.startswith("sk-ant-") or len(tok) < 40:
+        print("!! Token không đúng dạng (phải bắt đầu bằng sk-ant-). Chưa lưu gì.")
+        return 1
+    agent.set_secret(cfg, agent.TOKEN_KEY, tok)
+    print(f"[OK] Đã lưu {agent.TOKEN_KEY} vào secrets.env")
+    # live: thử token thật (một câu Haiku siêu nhỏ) trước khi bật, token sai thì không bật.
+    return _check_and_enable(cfg, cfg.task_account or agent.DEFAULT_USER, live=True)
+
+
+def cmd_agent_check(cfg: Config, args) -> int:
+    from . import agent
+    return _check_and_enable(cfg, cfg.task_account or agent.DEFAULT_USER, live=args.live)
+
+
+def cmd_agent_off(cfg: Config, _args) -> int:
+    set_config_value(cfg, "task_account", "''")
+    print("Đã tắt: /task chạy dưới tài khoản của chủ (chỉ còn bộ luật bảo vệ). Khởi động lại Souler để áp dụng.\n"
+          "Bật lại: souler agent-check")
+    return 0
 
 
 def cmd_run(cfg: Config, args) -> int:
@@ -246,13 +398,25 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("doctor", help="kiểm tra cấu hình")
     r = sub.add_parser("run", help="chạy Souler")
     r.add_argument("-v", "--verbose", action="store_true")
+    a = sub.add_parser("agent-setup", help="tạo tài khoản Windows riêng cho /task (cần quyền admin một lần)")
+    a.add_argument("--skip-admin", action="store_true", help="bỏ qua phần cần quyền admin (đã làm rồi)")
+    e = sub.add_parser("agent-elevated", help=argparse.SUPPRESS)
+    e.add_argument("--owner-sid", required=True)
+    e.add_argument("--drives", default="")
+    sub.add_parser("agent-token", help="lưu token Claude cho tài khoản task")
+    c = sub.add_parser("agent-check", help="kiểm tra tài khoản task")
+    c.add_argument("--live", action="store_true", help="hỏi Claude một câu siêu nhỏ (tốn rất ít lượt dùng)")
+    sub.add_parser("agent-off", help="cho /task chạy lại dưới tài khoản của chủ")
     args = p.parse_args(argv)
     if args.data:
         os.environ["SOULER_DATA"] = args.data  # để hook (tiến trình con) dùng cùng thư mục
     cfg = load_config()
     handler = {"init": cmd_init, "telegram-setup": cmd_telegram_setup, "google-setup": cmd_google_setup,
                "test-mail": cmd_test_mail,
-               "doctor": cmd_doctor, "run": cmd_run}[args.cmd]
+               "doctor": cmd_doctor, "run": cmd_run,
+               "agent-setup": cmd_agent_setup, "agent-elevated": cmd_agent_elevated,
+               "agent-token": cmd_agent_token, "agent-check": cmd_agent_check,
+               "agent-off": cmd_agent_off}[args.cmd]
     return handler(cfg, args)
 
 

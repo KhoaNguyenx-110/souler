@@ -3,6 +3,7 @@
 - Nội dung task đưa vào qua stdin, không đặt lên dòng lệnh.
 - Đọc luồng stream-json để biết phiên, tiến độ, lượt dùng (token, giới hạn 5 giờ...).
 - Hết giờ hoặc bị huỷ: giết cả cây tiến trình, vẫn trả về những gì đã thu được.
+- as_agent=True: chạy dưới tài khoản task riêng (xem agent.py), bản claude.exe và settings riêng.
 """
 
 from __future__ import annotations
@@ -12,12 +13,13 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .config import Config, claude_command, hook_python
+from .config import Config, claude_command
 
 COMPLETED, TIMEOUT, CANCELLED, ERROR = "completed", "timeout", "cancelled", "error"
 
@@ -61,29 +63,21 @@ class RunResult:
 
 def write_claude_settings(cfg: Config) -> Path:
     """File settings cho Claude Code: gắn hook PreToolUse của Souler cho mọi công cụ."""
-    py = hook_python()
-    hook_timeout = int(cfg.approval_wait_minutes * 60 + 120)
-    settings = {
-        "hooks": {
-            "PreToolUse": [{
-                "matcher": "*",
-                "hooks": [{"type": "command", "command": f'"{py}" -m souler.hook', "timeout": hook_timeout}],
-            }]
-        }
-    }
+    from .agent import claude_settings
     cfg.ensure_dirs()
-    cfg.claude_settings_file.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    cfg.claude_settings_file.write_text(json.dumps(claude_settings(cfg), indent=2), encoding="utf-8")
     return cfg.claude_settings_file
 
 
 def build_args(cfg: Config, *, session_id: str, resume: bool, system_prompt: str,
-               model: str | None = None) -> list[str]:
-    args = claude_command(cfg) + [
+               model: str | None = None, claude: list[str] | None = None,
+               settings_file: Path | None = None) -> list[str]:
+    args = (claude or claude_command(cfg)) + [
         "-p",
         "--output-format", "stream-json",
         "--verbose",
         "--permission-mode", "dontAsk",
-        "--settings", str(cfg.claude_settings_file),
+        "--settings", str(settings_file or cfg.claude_settings_file),
     ]
     if system_prompt:
         args += ["--append-system-prompt", system_prompt]
@@ -101,6 +95,117 @@ def _kill_tree(proc: asyncio.subprocess.Process) -> None:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     else:
         proc.kill()
+
+
+class _LocalProc:
+    """Tiến trình Claude dưới tài khoản của chủ (asyncio subprocess)."""
+
+    def __init__(self, proc: asyncio.subprocess.Process):
+        self.p = proc
+
+    @property
+    def returncode(self) -> int | None:
+        return self.p.returncode
+
+    async def send(self, data: bytes) -> None:
+        assert self.p.stdin
+        self.p.stdin.write(data)
+        await self.p.stdin.drain()
+        self.p.stdin.close()
+
+    async def readline(self) -> bytes:
+        assert self.p.stdout
+        return await self.p.stdout.readline()
+
+    async def read_err(self) -> bytes:
+        assert self.p.stderr
+        return await self.p.stderr.read()
+
+    async def wait(self) -> int:
+        return await self.p.wait()
+
+    def kill(self) -> None:
+        _kill_tree(self.p)
+
+    def close(self) -> None:
+        pass
+
+
+class _AgentProc:
+    """Tiến trình Claude dưới tài khoản task (winsec.LogonProcess), đọc pipe bằng luồng phụ."""
+
+    def __init__(self, proc, loop: asyncio.AbstractEventLoop):
+        self.p = proc
+        self.loop = loop
+        self.lines: asyncio.Queue[bytes] = asyncio.Queue()
+        threading.Thread(target=self._pump, daemon=True).start()
+
+    def _put(self, line: bytes) -> None:
+        try:
+            self.loop.call_soon_threadsafe(self.lines.put_nowait, line)
+        except RuntimeError:  # vòng lặp đã đóng
+            pass
+
+    def _pump(self) -> None:
+        try:
+            for line in self.p.stdout:
+                self._put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._put(b"")
+
+    @property
+    def returncode(self) -> int | None:
+        return self.p.returncode
+
+    def _write(self, data: bytes) -> None:
+        try:
+            self.p.stdin.write(data)
+        finally:
+            self.p.stdin.close()
+
+    async def send(self, data: bytes) -> None:
+        await asyncio.to_thread(self._write, data)
+
+    async def readline(self) -> bytes:
+        return await self.lines.get()
+
+    async def read_err(self) -> bytes:
+        try:
+            return await asyncio.to_thread(self.p.stderr.read)
+        except (OSError, ValueError):
+            return b""
+
+    async def wait(self) -> int:
+        return await asyncio.to_thread(self.p.wait)
+
+    def kill(self) -> None:
+        self.p.kill()
+
+    def close(self) -> None:
+        self.p.kill()
+        self.p.close()
+
+
+async def _start_local(args: list[str], cwd: Path, extra_env: dict[str, str], data_dir: Path) -> _LocalProc:
+    env = dict(os.environ)
+    env.update({"SOULER_DATA": str(data_dir), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+    env.update(extra_env)
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = await asyncio.create_subprocess_exec(
+        *args, cwd=str(cwd), env=env,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        creationflags=creationflags, limit=16 * 1024 * 1024,
+    )
+    return _LocalProc(proc)
+
+
+async def _start_agent(cfg: Config, args: list[str], cwd: Path, extra_env: dict[str, str]) -> _AgentProc:
+    from .agent import AgentLauncher
+    launcher = AgentLauncher(cfg)
+    proc = await asyncio.to_thread(launcher.spawn, args, cwd=cwd, extra_env=extra_env)
+    return _AgentProc(proc, asyncio.get_running_loop())
 
 
 class _StreamState:
@@ -160,41 +265,40 @@ async def run_claude(
     on_event: Callable[[dict], None] | None = None,
     model: str | None = None,
     persist_session: bool = True,
+    as_agent: bool = False,
 ) -> RunResult:
     res = RunResult(session_id=session_id)
     state = _StreamState(res)
-    args = build_args(cfg, session_id=session_id, resume=resume, system_prompt=system_prompt, model=model)
+    if as_agent:
+        from .agent import Layout
+        lay = Layout.of(cfg)
+        args = build_args(cfg, session_id=session_id, resume=resume, system_prompt=system_prompt, model=model,
+                          claude=[str(lay.claude_exe)], settings_file=lay.settings)
+    else:
+        args = build_args(cfg, session_id=session_id, resume=resume, system_prompt=system_prompt, model=model)
     if not persist_session:
         args.append("--no-session-persistence")
-    env = dict(os.environ)
-    env.update({"SOULER_DATA": str(cfg.data_dir), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
-    env.update(extra_env or {})
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
     started = time.monotonic()
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *args, cwd=str(cwd), env=env,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            creationflags=creationflags, limit=16 * 1024 * 1024,
-        )
+        if as_agent:
+            proc = await _start_agent(cfg, args, cwd, dict(extra_env or {}))
+        else:
+            proc = await _start_local(args, cwd, dict(extra_env or {}), cfg.data_dir)
     except (OSError, RuntimeError) as e:
-        res.error = f"Không chạy được Claude Code: {e}"
+        who = " dưới tài khoản task" if as_agent else ""
+        res.error = f"Không chạy được Claude Code{who}: {e}"
         return res
 
     log = open(log_file, "a", encoding="utf-8") if log_file else None  # noqa: SIM115
     stderr_buf: list[bytes] = []
 
     async def feed_stdin() -> None:
-        assert proc.stdin
-        proc.stdin.write(prompt.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
+        await proc.send(prompt.encode("utf-8"))
 
     async def read_stdout() -> None:
-        assert proc.stdout
         while True:
-            line = await proc.stdout.readline()
+            line = await proc.readline()
             if not line:
                 break
             text = line.decode("utf-8", errors="replace").strip()
@@ -215,9 +319,7 @@ async def run_claude(
                     pass
 
     async def read_stderr() -> None:
-        assert proc.stderr
-        data = await proc.stderr.read()
-        stderr_buf.append(data)
+        stderr_buf.append(await proc.read_err())
 
     async def wait_cancel() -> None:
         if cancel_event is None:
@@ -238,7 +340,7 @@ async def run_claude(
                 res.error = err[-1500:] or f"Claude Code thoát với mã {proc.returncode} mà không có kết quả."
         else:
             res.status = CANCELLED if canceller in done else TIMEOUT
-            _kill_tree(proc)
+            proc.kill()
             try:
                 await asyncio.wait_for(work, timeout=20)
             except (asyncio.TimeoutError, Exception):  # noqa: BLE001
@@ -247,7 +349,8 @@ async def run_claude(
         canceller.cancel()
         if not work.done():
             work.cancel()
-        _kill_tree(proc)
+        proc.kill()
+        proc.close()
         if log:
             log.close()
         res.duration_s = time.monotonic() - started

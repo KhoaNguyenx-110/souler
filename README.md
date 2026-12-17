@@ -110,7 +110,7 @@ Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu/mật kh
 
 `D:\Souler\souler-data\config.toml`: thư mục được phép (`allowed_root`), giới hạn mỗi lượt
 (`task_limit_minutes`), thời gian chờ duyệt (`approval_wait_minutes`), các dự án bị cấm giao task
-(`blocked_projects`, mặc định chặn chính Souler).
+(`blocked_projects`, mặc định chặn chính Souler), tài khoản Windows chạy task (`task_account`).
 
 ## An toàn: Souler chặn và hỏi thế nào
 
@@ -125,9 +125,45 @@ Mỗi lần Claude Code định dùng công cụ, hook `souler.hook` chạy bộ
 | Đọc file ngoài `D:\Souler`, lệnh rủi ro, công cụ lạ | hỏi bạn |
 | Hẹn giờ, nhắn ra ngoài, điều khiển phiên khác | chặn |
 
+| Sửa `.claude/settings*.json` (có thể tắt hook) | chặn; lệnh shell nhắc tới thì hỏi bạn |
+
 Giới hạn cần biết: bộ luật đọc nội dung lệnh để đoán rủi ro, nó là **hàng rào**, không phải hộp cát
-cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọt. Vì vậy Souler chỉ làm trên nhánh riêng
-và bạn nên xem lại thay đổi trước khi gộp.
+cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọt. Vì vậy có thêm lớp thứ hai bên dưới
+(tài khoản task riêng), Souler chỉ làm trên nhánh riêng, và bạn nên xem lại thay đổi trước khi gộp.
+
+## Tài khoản Windows riêng cho task (lớp bảo vệ thứ hai)
+
+`/task` chạy dưới tài khoản thường `souler-agent` (không phải admin, ẩn khỏi màn hình đăng nhập).
+Windows tự khoá, kể cả khi lệnh lọt qua bộ luật:
+
+| Tài khoản task | |
+|---|---|
+| Sửa các dự án trong `D:\Souler` | được |
+| `souler-data`, `ultron-data`, thư mục cá nhân của bạn, các ổ D: E: ngoài `D:\Souler` | không đọc, không ghi |
+| Code Souler (`souler`), `.tools` | chỉ đọc (hook cần chạy code Souler) |
+| Tạo / xoá file ngay ở gốc `D:\Souler` | không |
+| Ghi câu trả lời xin phép | không (chỉ gửi được yêu cầu, Souler ghi câu trả lời) |
+
+Lệnh git của Souler trong dự án cũng chạy dưới tài khoản này, để git hook / cấu hình do task cài vào
+không bao giờ chạy với quyền của bạn. Hỏi đáp, đọc PDF lịch, hiểu deadline vẫn chạy dưới tài khoản của bạn.
+
+Mọi thứ của tài khoản task nằm ở `D:\Souler\.souler-agent` (bản `claude.exe`, `uv.exe` Souler tự chép và
+cập nhật khi khởi động; `home\` chứa cấu hình Claude, file tạm, cache). Mật khẩu tài khoản nằm trong
+Windows Credential Manager; token Claude (`CLAUDE_AGENT_TOKEN`) nằm trong `secrets.env`.
+
+Cài đặt (một lần, cần quyền admin):
+
+```
+souler agent-setup     # tạo tài khoản, đặt quyền thư mục (hộp thoại UAC, chặn ổ D/E mất vài phút)
+claude setup-token     # lấy token Claude (mở trình duyệt), copy token sk-ant-...
+souler agent-token     # dán token: Souler thử một câu Haiku rồi bật tài khoản task
+```
+
+Sau đó khởi động lại Souler. Kiểm tra: `souler agent-check` (thêm `--live` để hỏi Claude một câu siêu nhỏ),
+`souler doctor` cũng chạy các kiểm tra này. Tạm quay về tài khoản của bạn: `souler agent-off`.
+
+Gỡ hẳn (PowerShell admin): `Remove-LocalUser souler-agent`, rồi `icacls <thư mục> /remove souler-agent`
+cho `D:\`, `E:\`, `D:\Souler`, `D:\Souler\souler`, `D:\Souler\.tools`, `D:\Souler\ultron-data`.
 
 ## Phát triển
 
