@@ -384,3 +384,21 @@ def test_one_off_claude_calls_do_not_keep_session_files(env):
         await app.timetable.ask_claude("hỏi")
     asyncio.run(go())
     assert [c.get("persist_session") for c in calls] == [False, False]
+
+
+def test_usage_refresh_from_app(env):
+    app, replies, calls, _ = env
+    rl = {"unifiedWindows": {"five_hour": {"utilization": 0.71, "resetsAt": 1797793800}}}
+
+    async def runner(c, prompt, **kw):
+        calls.append({"prompt": prompt, **kw})
+        return RunResult(status=COMPLETED, result_text="ok", session_id=kw.get("session_id"), rate_limit=rl)
+    app.runner = runner
+
+    async def scenario(api):
+        return await request(api, "POST", "/api/usage")
+
+    st, body = run_api(app, scenario)
+    assert st == 200 and body["rate_five_hour_pct"] == 71 and body["rate_five_hour_resets_at"] == 1797793800
+    assert body["rate_at"] and calls[-1]["model"] == "haiku" and calls[-1]["persist_session"] is False
+    assert app.tg.sent == []

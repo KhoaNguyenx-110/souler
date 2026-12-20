@@ -19,12 +19,14 @@ const REACH = 150; // px: chuột trong khoảng này thì icon to dần
 // Lò xo tắt dần nhanh, không nảy (luật chuyển động: không nảy lò xo khắp nơi).
 const SPRING = { stiffness: 420, damping: 40, mass: 0.5 };
 
-export function Dock({ active, onPick, status, offline, badge }: {
+export function Dock({ active, onPick, status, offline, badge, onRefresh, refreshing }: {
   active: PageKey;
   onPick: (k: PageKey) => void;
   status: Status | null;
   offline: boolean;
   badge: number;
+  onRefresh: () => void;
+  refreshing: boolean;
 }) {
   const mouseX = useMotionValue(Infinity);
   return (
@@ -37,8 +39,9 @@ export function Dock({ active, onPick, status, offline, badge }: {
         </DockItem>
       ))}
       <span className="dock-sep" aria-hidden="true" />
-      <DockItem mouseX={mouseX} label={offline ? 'Souler chưa chạy' : 'Souler đang chạy'} active={false} badge={0}
-        tip={<StatusTip status={status} offline={offline} />}>
+      <DockItem mouseX={mouseX} label={offline ? 'Souler chưa chạy' : 'Souler đang chạy · bấm để cập nhật hạn mức'}
+        active={false} badge={0} onClick={offline || refreshing ? undefined : onRefresh}
+        tip={<StatusTip status={status} offline={offline} refreshing={refreshing} />}>
         <StatusGlyph size={20} color={offline ? 'var(--text-4)' : 'var(--teal)'} />
       </DockItem>
     </nav>
@@ -90,7 +93,15 @@ function DockItem({ mouseX, label, active, badge, onClick, tip, children }: {
   );
 }
 
-function StatusTip({ status, offline }: { status: Status | null; offline: boolean }) {
+const STALE_S = 30 * 60;
+
+function clockOf(epochS: number): string {
+  const d = new Date(epochS * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function StatusTip({ status, offline, refreshing }: { status: Status | null; offline: boolean; refreshing: boolean }) {
+  const stale = !!status?.rate_at && Date.now() / 1000 - status.rate_at > STALE_S;
   if (offline || !status) {
     return (
       <>
@@ -108,8 +119,15 @@ function StatusTip({ status, offline }: { status: Status | null; offline: boolea
         <span className="tip-row">Task<b>không có task chạy</b></span>
       )}
       {status.task_account && <span className="tip-row">Task chạy dưới<b className="mono">{status.task_account}</b></span>}
-      <span className="tip-row">Hạn mức 5 giờ<b className="mono">{status.rate_five_hour_pct != null ? `${status.rate_five_hour_pct}%` : 'chưa có số liệu'}</b></span>
+      <span className="tip-row">Hạn mức 5 giờ<b className={`mono${stale ? ' stale' : ''}`}>{status.rate_five_hour_pct != null ? `${status.rate_five_hour_pct}%` : 'chưa có số liệu'}</b></span>
+      {status.rate_at != null && (
+        <span className={`tip-sub${stale ? ' stale' : ''}`}>
+          lấy lúc {clockOf(status.rate_at)}{stale ? ' (đã cũ)' : ''}
+          {status.rate_five_hour_resets_at ? ` · khung làm mới lúc ${clockOf(status.rate_five_hour_resets_at)}` : ''}
+        </span>
+      )}
       <span className="tip-row">Telegram<b>{status.telegram ? 'đã kết nối' : 'chưa kết nối'}</b></span>
+      <span className="tip-hint">{refreshing || status.rate_refreshing ? 'Đang lấy hạn mức mới…' : 'Bấm để cập nhật hạn mức (một câu Haiku siêu nhỏ)'}</span>
     </>
   );
 }

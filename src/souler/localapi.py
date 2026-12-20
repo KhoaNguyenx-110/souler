@@ -64,6 +64,7 @@ class LocalApi:
         r = self._route
         r("GET", r"/api/ping", self.ping)
         r("GET", r"/api/status", self.status)
+        r("POST", r"/api/usage", self.usage)
         r("GET", r"/api/today", self.today)
         r("GET", r"/api/week", self.week)
         r("POST", r"/api/plan", self.plan_day)
@@ -203,6 +204,18 @@ class LocalApi:
         return {"ok": True, "version": API_VERSION}
 
     async def status(self, q, d):
+        return self.views.status()
+
+    async def usage(self, q, d):
+        """Lấy hạn mức mới nhất (một câu Haiku siêu nhỏ). Bấm nhiều lần liền thì chỉ chạy một lần."""
+        if not self.app.rate_refreshing:
+            self.app.rate_refreshing = True
+            try:
+                run = await self.app.refresh_rate()
+            finally:
+                self.app.rate_refreshing = False
+            if not run.rate_limit:
+                raise ApiError(500, "Chưa lấy được hạn mức: " + (run.error or "Claude Code không gửi kèm.")[:200])
         return self.views.status()
 
     async def today(self, q, d):

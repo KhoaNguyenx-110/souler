@@ -161,6 +161,7 @@ class Souler:
         self._summary_task: asyncio.Task | None = None
         self.watcher: SessionWatcher | None = None
         self.api = None  # LocalApi (cổng nội bộ cho app trên máy), tạo khi chạy
+        self.rate_refreshing = False  # đang lấy hạn mức mới cho app
 
     # ------------------------------------------------------------------ vòng chạy chính
     async def run(self) -> None:
@@ -566,13 +567,20 @@ class Souler:
             self.last_rate_limit, self.last_rate_at = run.rate_limit, time.time()
             self.store.kv_set("rate_limit", json.dumps({"info": run.rate_limit, "at": self.last_rate_at}))
 
-    async def usage(self) -> None:
-        """Lấy số liệu hạn mức mới nhất bằng một câu siêu nhỏ (model Haiku, không lưu phiên)."""
+    async def refresh_rate(self) -> RunResult:
+        """Lấy số liệu hạn mức mới nhất bằng một câu siêu nhỏ (model Haiku, không lưu phiên).
+
+        Souler chỉ biết hạn mức khi chính nó gọi Claude Code, nên số liệu cũ dần khi chủ dùng Claude ở nơi khác.
+        """
         run = await self.runner(
             self.cfg, "Reply with exactly: ok", cwd=self.cfg.allowed_root, session_id=str(uuid.uuid4()),
             system_prompt="", time_limit_s=90, model="haiku", persist_session=False,
             extra_env={"SOULER_TASK_ID": "usage", "SOULER_MODE": "chat"})
         self.remember_rate(run)
+        return run
+
+    async def usage(self) -> None:
+        run = await self.refresh_rate()
         by = model_label(run.model, "haiku")
         if run.rate_limit:
             await self.notify(fmt_rate_limit(run.rate_limit, self.last_rate_at), by=by)

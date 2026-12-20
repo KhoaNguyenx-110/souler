@@ -187,6 +187,8 @@ export type Status = {
   waiting_tasks: { id: number; project: string; status: string }[];
   rate_five_hour_pct: number | null;
   rate_at: number | null;
+  rate_five_hour_resets_at: number | null;
+  rate_refreshing: boolean;
   deadline_count: number;
 };
 

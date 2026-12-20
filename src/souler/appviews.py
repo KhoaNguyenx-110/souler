@@ -314,11 +314,13 @@ class AppViews:
     # ------------------------------------------------------------------ trạng thái (icon cuối dock)
     def status(self) -> dict:
         cur = self.app.current
-        five = None
+        five = five_reset = None
         info = self.app.last_rate_limit or {}
         windows = info.get("unifiedWindows") if isinstance(info, dict) else None
         if isinstance(windows, dict) and isinstance(windows.get("five_hour"), dict):
             five = _pct(windows["five_hour"].get("utilization"))
+            reset = windows["five_hour"].get("resetsAt")
+            five_reset = reset if isinstance(reset, (int, float)) else None
         waiting = self.store.by_status("wait_continue")
         return {"running": True, "telegram": bool(self.cfg.telegram_token and self.cfg.owner_chat_id),
                 "task_account": self.cfg.task_account if agent.enabled(self.cfg) else "",
@@ -326,7 +328,8 @@ class AppViews:
                 "waiting_tasks": [{"id": t.id, "project": t.project, "status": STATUS_VI.get(t.status, t.status)}
                                   for t in waiting],
                 "rate_five_hour_pct": round(five) if five is not None else None,
-                "rate_at": self.app.last_rate_at,
+                "rate_at": self.app.last_rate_at, "rate_five_hour_resets_at": five_reset,
+                "rate_refreshing": self.app.rate_refreshing,
                 "deadline_count": len(self.store.deadlines(DL_ACTIVE))}
 
     # ------------------------------------------------------------------ cài đặt

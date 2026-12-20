@@ -7,7 +7,7 @@ import { DeadlinesPage } from './pages/Deadlines';
 import { SettingsPage } from './pages/Settings';
 import { TodayPage } from './pages/Today';
 import { WeekPage } from './pages/Week';
-import { ReplyHost, useDataVersion } from './replies';
+import { ReplyHost, useDataVersion, useShowReply } from './replies';
 import { remember, useLoad } from './util';
 
 const PAGES: PageKey[] = ['today', 'week', 'deadline', 'chat', 'settings'];
@@ -21,6 +21,20 @@ function Shell() {
   const [page, setPage] = useState<PageKey>(initialPage);
   const version = useDataVersion();
   const status = useLoad(() => api.get<Status>('/api/status'), [version], 30_000);
+  const show = useShowReply();
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function refreshRate() {
+    setRefreshing(true);
+    try {
+      await api.post('/api/usage');
+      await status.reload();
+    } catch (e) {
+      show([{ text: (e as Error).message, by: '', buttons: [], card: null }]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   function go(p: PageKey) {
     setPage(p);
@@ -54,7 +68,7 @@ function Shell() {
         </motion.main>
       </AnimatePresence>
       <Dock active={page} onPick={go} status={status.data} offline={status.offline || (!!status.error && !status.data)}
-        badge={status.data?.deadline_count ?? 0} />
+        badge={status.data?.deadline_count ?? 0} onRefresh={refreshRate} refreshing={refreshing} />
     </div>
   );
 }

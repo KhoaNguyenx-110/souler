@@ -1604,3 +1604,19 @@ input[type='number']::-webkit-inner-spin-button {
 .conv-notice {
   margin: 0;
 }
+
+.tip-sub {
+  margin-top: -4px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.tip-row b.stale,
+.tip-sub.stale {
+  color: var(--text-4);
+}
+.tip-hint {
+  padding-top: 4px;
+  border-top: 1px solid var(--track);
+  font-size: 11px;
+  color: var(--text-3);
+}
