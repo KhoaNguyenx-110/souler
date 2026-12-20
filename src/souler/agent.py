@@ -542,6 +542,17 @@ if a.get("project"):
 for d in a["blocked_dirs"]:
     check("Đọc " + d, lambda d=d: os.listdir(d), False)
 check("Thư mục cá nhân của chủ", lambda: os.listdir(a["owner_home"]), False)
+check("Đọc mã bí mật cổng nội bộ (app-api.json)", lambda: open(os.path.join(a["data"], "app-api.json"), "rb").close(), False)
+if a.get("api_port"):
+    import urllib.request, urllib.error
+    try:
+        urllib.request.urlopen("http://127.0.0.1:%d/api/status" % a["api_port"], timeout=5)
+        ok, res = False, "được (không cần mã!)"
+    except urllib.error.HTTPError as e:
+        ok, res = e.code == 401, "bị chặn (HTTP %d)" % e.code
+    except OSError as e:
+        ok, res = False, "không kết nối được (%s), chưa kiểm tra được" % type(e).__name__
+    out.append([ok, "Gọi cổng nội bộ của app khi không có mã", res])
 print(json.dumps(out))  # ASCII: chạy với -I nên stdout không phải UTF-8
 """
 
@@ -562,7 +573,13 @@ def probe_targets(cfg: Config, projects: list[str]) -> dict:
         p = cfg.allowed_root / name
         if p.is_dir() and name.lower() not in ("souler", ".tools", cfg.data_dir.name.lower()):
             blocked_dirs.append(str(p))
+    api_port = 0
+    try:  # cổng nội bộ của app (giai đoạn 7), nếu Souler đang chạy
+        api_port = int(json.loads(cfg.api_file.read_text(encoding="utf-8"))["port"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     return {
+        "api_port": api_port,
         "user": cfg.task_account or DEFAULT_USER,
         "data": str(cfg.data_dir), "souler": str(cfg.allowed_root / "souler"), "root": str(cfg.allowed_root),
         "ans": str(lay.ans_dir), "req": str(lay.req_dir), "home": str(lay.home),

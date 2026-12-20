@@ -15,7 +15,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Awaitable, Callable
 
-from . import agent, approvals, gitops
+from . import agent, approvals, channel, gitops
 from .claude_runner import CANCELLED, COMPLETED, TIMEOUT, RunResult, run_claude, write_claude_settings
 from .config import Config, is_within
 from .deadlines import DeadlineService, parse_tag
@@ -154,6 +154,7 @@ class Souler:
         self._ready_task: asyncio.Task | None = None
         self._summary_task: asyncio.Task | None = None
         self.watcher: SessionWatcher | None = None
+        self.api = None  # LocalApi (cổng nội bộ cho app trên máy), tạo khi chạy
 
     # ------------------------------------------------------------------ vòng chạy chính
     async def run(self) -> None:
@@ -170,7 +171,19 @@ class Souler:
         self.start_ready("start")
         self.start_watcher()
         await asyncio.gather(self.poll_loop(), self.worker_loop(), self.approvals_loop(), self.deadline_loop(),
-                             self.power_loop())
+                             self.power_loop(), self.api_loop())
+
+    async def api_loop(self) -> None:
+        """Cổng nội bộ cho app trên máy. Lỗi (ví dụ cổng bị chiếm) chỉ ghi nhật ký, Souler vẫn chạy qua Telegram."""
+        if not self.cfg.app_api:
+            return
+        from .localapi import LocalApi
+
+        self.api = LocalApi(self)
+        try:
+            await self.api.serve()
+        except OSError as e:
+            log.error("Không mở được cổng nội bộ cho app: %s", e)
 
     # ------------------------------------------------------------------ sẵn sàng / nguồn điện / tắt máy
     def start_ready(self, reason: str) -> None:
@@ -248,7 +261,7 @@ class Souler:
         """Cắm sạc thì giữ máy thức. Trả về câu báo nếu vừa rút/cắm sạc (máy có pin)."""
         st = self.power_probe()
         on_ac = st.ac is not False
-        self.keeper.set("ac", on_ac)
+        self.keeper.set("ac", on_ac and self.cfg.keep_awake_on_ac)
         changed = self.last_ac is not None and on_ac != self.last_ac
         self.last_ac = on_ac
         if not (announce and changed and st.has_battery):
@@ -358,8 +371,16 @@ class Souler:
         for t in self.store.by_status(QUEUED):
             self.queue.put_nowait(Job(t.id, resume=t.runs > 0))
 
-    async def notify(self, text: str, markup: dict | None = None, *, by: str | None = None) -> int | None:
-        """Gửi tin cho chủ. Dòng đầu là nhãn: '🧠 <model>' nếu có dùng Claude, '⚙️ Souler' nếu không."""
+    async def notify(self, text: str, markup: dict | None = None, *, by: str | None = None,
+                     card: dict | None = None) -> int | None:
+        """Gửi tin cho chủ. Dòng đầu là nhãn: '🧠 <model>' nếu có dùng Claude, '⚙️ Souler' nếu không.
+
+        Yêu cầu đến từ app trên máy: tin được gom lại trả về app (kèm `card`: dữ liệu có cấu trúc để app vẽ đẹp),
+        không gửi Telegram.
+        """
+        sink = channel.current()
+        if sink is not None:
+            return sink.add(text, by or SOULER_LABEL, markup, card)
         if not self.cfg.owner_chat_id:
             log.warning("Chưa có owner_chat_id, không gửi được: %s", text[:80])
             return None
@@ -439,9 +460,7 @@ class Souler:
                 coro = self.deadlines.edit_text(text)
             else:
                 coro = self.chat(text)
-            t = asyncio.create_task(coro)
-            self._bg.add(t)  # giữ tham chiếu để task không bị dọn giữa chừng
-            t.add_done_callback(self._bg.discard)
+            self._spawn(coro)
             return
         cmd, _, rest = text.partition(" ")
         cmd = cmd.split("@", 1)[0].lower()
@@ -556,8 +575,11 @@ class Souler:
     def _spawn(self, coro) -> asyncio.Task:
         """Chạy việc tốn thời gian (gọi Claude) ở nền để không chặn việc đọc tin nhắn."""
         t = asyncio.create_task(coro)
-        self._bg.add(t)
+        self._bg.add(t)  # giữ tham chiếu để task không bị dọn giữa chừng
         t.add_done_callback(self._bg.discard)
+        sink = channel.current()
+        if sink is not None:  # yêu cầu từ app: app chờ việc này xong rồi mới trả lời
+            sink.tasks.append(t)
         return t
 
     # ------------------------------------------------------------------ dự án & task
@@ -667,6 +689,16 @@ class Souler:
         data = str(cq.get("data") or "")
         msg = cq.get("message") or {}
         chat_id, msg_id = (msg.get("chat") or {}).get("id"), msg.get("message_id")
+        if data.startswith("ap:"):  # xin phép: câu trả lời hiện ngay trên nút
+            verdict = await self.dispatch_callback(data, chat_id, msg_id, msg.get("text") or "")
+            await self.tg.answer_callback(cq["id"], verdict)
+            return
+        await self.tg.answer_callback(cq["id"])
+        await self.dispatch_callback(data, chat_id, msg_id, msg.get("text") or "")
+
+    async def dispatch_callback(self, data: str, chat_id: int | None = None, msg_id: int | None = None,
+                                msg_text: str = "") -> str:
+        """Xử lý một nút bấm (từ Telegram, hoặc từ app với chat_id/msg_id rỗng). Trả về lời xác nhận ngắn."""
         kind, _, rest = data.partition(":")
         if kind == "ap":
             rid, _, yn = rest.partition(":")
@@ -678,52 +710,45 @@ class Souler:
                 verdict = "ĐÃ ĐỒNG Ý" if yn == "y" else "ĐÃ TỪ CHỐI"
             else:
                 verdict = "Yêu cầu đã hết hạn (đã tự từ chối)"
-            await self.tg.answer_callback(cq["id"], verdict)
             if chat_id and msg_id:
                 await self.tg.edit(chat_id, msg_id, f"{SOULER_LABEL}\n{desc}\n\n→ {verdict}")
-        elif kind == "cf":
+            return verdict
+        if kind == "cf":
             token, _, yn = rest.partition(":")
             item = self.confirms.pop(token, None)
-            await self.tg.answer_callback(cq["id"])
             if not item:
                 await self.notify("Yêu cầu này không còn hiệu lực.")
-                return
+                return ""
             if chat_id and msg_id:
-                await self.tg.edit(chat_id, msg_id, (msg.get("text") or "") + ("\n\n→ Đồng ý" if yn == "y" else "\n\n→ Huỷ"))
+                await self.tg.edit(chat_id, msg_id, msg_text + ("\n\n→ Đồng ý" if yn == "y" else "\n\n→ Huỷ"))
             if yn != "y":
                 await self.notify("Đã huỷ, chưa tạo task.")
-                return
+                return ""
             path, name = self.resolve_project(item["project"])
             if path is None:
                 await self.notify(name)
-                return
+                return ""
             if item["kind"] == "init":
                 try:
                     await asyncio.to_thread(gitops.init_repo, path)
                 except gitops.GitError as e:
                     await self.notify(f"Không tạo được git: {e}")
-                    return
+                    return ""
             await self.enqueue_new(name, item["prompt"])
         elif kind == "dl":
-            await self.tg.answer_callback(cq["id"])
             action, _, arg = rest.partition(":")
-            await self.deadlines.on_callback(action, arg, chat_id, msg_id, msg.get("text") or "")
+            await self.deadlines.on_callback(action, arg, chat_id, msg_id, msg_text)
         elif kind in ("tp", "pl", "bk"):
-            await self.tg.answer_callback(cq["id"])
             action, _, arg = rest.partition(":")
-            await self.timetable.on_callback(kind, action, arg, chat_id, msg_id, msg.get("text") or "")
+            await self.timetable.on_callback(kind, action, arg, chat_id, msg_id, msg_text)
         elif kind == "mem":
-            await self.tg.answer_callback(cq["id"])
             action, _, arg = rest.partition(":")
-            await self.memory.on_callback(action, arg, chat_id, msg_id, msg.get("text") or "")
+            await self.memory.on_callback(action, arg, chat_id, msg_id, msg_text)
         elif kind == "ct":
-            await self.tg.answer_callback(cq["id"])
             await self.continue_task(rest)
         elif kind == "end":
-            await self.tg.answer_callback(cq["id"])
             await self.end_task(rest)
-        else:
-            await self.tg.answer_callback(cq["id"])
+        return ""
 
     # ------------------------------------------------------------------ xin phép
     async def approvals_loop(self) -> None:
@@ -922,7 +947,8 @@ class Souler:
             self.store.kv_set("chat_at", str(time.time()))
             answer, memories = extract_memories(run.result_text) if run.status == COMPLETED else ("", [])
             if run.status == COMPLETED:
-                self.memory.record(run.session_id or sid, text, answer)
+                via = "app" if channel.current() is not None else "telegram"
+                self.memory.record(run.session_id or sid, text, answer, via=via)
         by = model_label(run.model, self.cfg.chat_model)
         proposal = parse_tag(answer, self.deadlines.tz) if run.status == COMPLETED else None
         other = self.timetable.parse_chat(answer) if run.status == COMPLETED and not proposal else None

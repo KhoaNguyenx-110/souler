@@ -177,6 +177,9 @@ class Store:
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(deadlines)")}
         if "effort_min" not in cols:  # nâng cấp dữ liệu cũ
             self.db.execute("ALTER TABLE deadlines ADD COLUMN effort_min INTEGER DEFAULT 0")
+        turn_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(chat_turns)")}
+        if "via" not in turn_cols:  # giai đoạn 7: tin đến từ Telegram hay app trên máy
+            self.db.execute("ALTER TABLE chat_turns ADD COLUMN via TEXT DEFAULT 'telegram'")
         self.db.commit()
 
     def _row(self, r: sqlite3.Row | None) -> Task | None:
@@ -370,10 +373,15 @@ class Store:
         self.db.execute("UPDATE memories SET status=?, updated_at=? WHERE id=?", (status, time.time(), mid))
         self.db.commit()
 
-    def add_turn(self, session_id: str, role: str, text: str, at: float | None = None) -> None:
-        self.db.execute("INSERT INTO chat_turns (session_id, role, text, at) VALUES (?,?,?,?)",
-                        (session_id, role, text, at if at is not None else time.time()))
+    def add_turn(self, session_id: str, role: str, text: str, at: float | None = None, via: str = "telegram") -> None:
+        self.db.execute("INSERT INTO chat_turns (session_id, role, text, at, via) VALUES (?,?,?,?,?)",
+                        (session_id, role, text, at if at is not None else time.time(), via))
         self.db.commit()
+
+    def recent_turns(self, limit: int = 60) -> list[sqlite3.Row]:
+        """Các lượt hỏi đáp mới nhất (cũ trước), cho màn Hỏi đáp của app."""
+        rows = list(self.db.execute("SELECT * FROM chat_turns ORDER BY at DESC, id DESC LIMIT ?", (limit,)))
+        return rows[::-1]
 
     def turns(self, session_id: str) -> list[sqlite3.Row]:
         return list(self.db.execute("SELECT * FROM chat_turns WHERE session_id=? ORDER BY id", (session_id,)))

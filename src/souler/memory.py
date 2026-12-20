@@ -187,7 +187,8 @@ class MemoryService:
             if silent:
                 continue
             tag = " (dùng cả khi làm task code)" if kind == CODE else ""
-            await self.app.notify(f"💾 Đã nhớ: {text}{tag}", buttons([("Quên đi", f"mem:forget:{mid}")]))
+            await self.app.notify(f"💾 Đã nhớ: {text}{tag}", buttons([("Quên đi", f"mem:forget:{mid}")]),
+                                  card={"type": "memory", "id": mid, "text": text, "kind": kind})
 
     def list_text(self) -> str:
         rows = self.store.memories()
@@ -237,13 +238,15 @@ class MemoryService:
             note = "→ Đã quên." if ok else "→ Điều này đã được xoá từ trước."
             if chat_id and msg_id:
                 await self.app.tg.edit(chat_id, msg_id, f"{msg_text}\n\n{note}")
+            else:  # bấm từ app: báo lại bằng một tin ngắn
+                await self.app.notify(note.removeprefix("→ "))
 
     # ------------------------------------------------------------------ ngữ cảnh hỏi đáp
-    def record(self, session_id: str, owner_text: str, answer: str) -> None:
+    def record(self, session_id: str, owner_text: str, answer: str, via: str = "telegram") -> None:
         now = time.time()
-        self.store.add_turn(session_id, "owner", owner_text[:MAX_TURN_LEN], now)
+        self.store.add_turn(session_id, "owner", owner_text[:MAX_TURN_LEN], now, via=via)
         if answer.strip():
-            self.store.add_turn(session_id, "souler", answer.strip()[:MAX_TURN_LEN], now + 0.001)
+            self.store.add_turn(session_id, "souler", answer.strip()[:MAX_TURN_LEN], now + 0.001, via=via)
 
     @staticmethod
     def transcript(rows) -> str:

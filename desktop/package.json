@@ -1,0 +1,30 @@
+{
+  "name": "souler-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Souler: app trên máy (giai đoạn 7)",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "start": "electron .",
+    "app": "npm run build && electron ."
+  },
+  "dependencies": {
+    "@base-ui/react": "1.10.0",
+    "@fontsource/be-vietnam-pro": "5.3.1",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "motion": "15.0.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.8.2",
+    "typescript": "7.1.2",
+    "vite": "8.4.4"
+  }
+}

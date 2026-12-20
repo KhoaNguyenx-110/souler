@@ -17,8 +17,8 @@ from zoneinfo import ZoneInfo
 from . import gcal
 from .store import DL_ACTIVE, DL_DELETED, DL_DONE, Deadline
 from .telegram import buttons
-from .timeplan import (QuietHours, Reminder, WEEKDAYS, fmt_dt, fmt_minutes, fmt_until, parse_hhmm,
-                       reminder_schedule)
+from .timeplan import (QuietHours, Reminder, WEEKDAYS, fmt_dt, fmt_minutes, fmt_offset, fmt_until, parse_hhmm,
+                       parse_offset, reminder_schedule)
 
 if TYPE_CHECKING:
     from .app import Souler
@@ -142,11 +142,41 @@ class DeadlineService:
         lines.append("+ có trong bản tin 7:00 của ngày liền trước hạn.")
         return "\n".join(lines)
 
+    def proposal_card(self, p: Proposal) -> dict:
+        """Dữ liệu có cấu trúc của đề xuất, cho app trên máy vẽ thẻ (Telegram dùng proposal_text)."""
+        now = self.clock()
+        return {"type": "deadline", "title": p.title, "due": p.due.isoformat(),
+                "due_text": fmt_dt(p.due, with_year=True), "left": fmt_until(now, p.due),
+                "effort_min": p.effort_min, "effort_text": fmt_minutes(p.effort_min) if p.effort_min else "",
+                "notes": p.notes, "assumption": p.assumption, "existing_id": p.existing_id,
+                "past": p.due <= now,
+                "offsets": [fmt_offset(parse_offset(o)) for o in self.cfg.reminder_offsets]}
+
     async def propose(self, p: Proposal, by: str | None = None) -> None:
         token = secrets.token_hex(4)
         self.proposals[token] = p
         await self.app.notify(self.proposal_text(p), buttons(
-            [("Lưu", f"dl:save:{token}"), ("Sửa", f"dl:edit:{token}"), ("Bỏ", f"dl:drop:{token}")]), by=by)
+            [("Lưu", f"dl:save:{token}"), ("Sửa", f"dl:edit:{token}"), ("Bỏ", f"dl:drop:{token}")]), by=by,
+            card=self.proposal_card(p))
+
+    async def update_fields(self, did: int, *, title: str, due: datetime, notes: str, effort_min: int,
+                            offsets: list[str]) -> Deadline | None:
+        """Sửa trực tiếp từ form của app (không cần Claude). Mốc nhắc đã qua thì không nhắc dồn."""
+        dl = self.store.get_deadline(did)
+        if not dl or dl.status != DL_ACTIVE:
+            return None
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=self.tz)
+        dl = self.store.update_deadline(dl, title=title, due=due.astimezone(self.tz).isoformat(), notes=notes,
+                                        effort_min=max(0, int(effort_min)), offsets=",".join(offsets),
+                                        gcal_dirty=1, overdue_sent=0)
+        self.store.clear_reminders(dl.id)
+        now = self.clock()
+        for r in self.schedule(dl.due_dt, dl.offset_list):
+            if r.at <= now:
+                self.store.mark_reminder(dl.id, r.key)
+        await self.sync_one(dl)
+        return dl
 
     async def ask_claude(self, prompt: str) -> tuple[Proposal | None, str, str]:
         """Nhờ Claude (model nhẹ) hiểu deadline. Trả về (đề xuất, văn bản gốc, nhãn model)."""

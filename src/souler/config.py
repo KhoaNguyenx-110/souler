@@ -73,6 +73,11 @@ block_remind_minutes = 10      # nhắc trước mỗi khung
 weekly_report_weekday = 6      # 0 = Thứ Hai ... 6 = Chủ Nhật
 weekly_report_time = '20:30'   # báo cáo tuần (xem bất cứ lúc nào: /tuan)
 suggestions = true             # gợi ý chủ động (tối đa 2 lần/ngày, 08:00–20:30)
+
+# --- Máy & app trên máy ---
+keep_awake_on_ac = true        # cắm sạc thì giữ máy không tự ngủ
+app_api = true                 # mở cổng nội bộ 127.0.0.1 cho app Souler trên máy (cần mã bí mật)
+app_api_port = 0               # 0 = cổng ngẫu nhiên, ghi vào app-api.json trong thư mục dữ liệu
 """
 
 SECRETS_TEMPLATE = """\
@@ -124,6 +129,9 @@ class Config:
     weekly_report_weekday: int = 6   # Chủ Nhật
     weekly_report_time: str = "20:30"
     suggestions: bool = True
+    keep_awake_on_ac: bool = True
+    app_api: bool = True
+    app_api_port: int = 0
     # Lệnh gọi Claude Code. Để None thì tự tìm claude.exe (test có thể thay bằng Claude giả).
     claude_cmd: list[str] | None = None
 
@@ -155,6 +163,11 @@ class Config:
     @property
     def approvals_dir(self) -> Path:
         return self.data_dir / "approvals"
+
+    @property
+    def api_file(self) -> Path:
+        """Cổng + mã bí mật của cổng nội bộ (chỉ chủ đọc được, vì nằm trong thư mục dữ liệu)."""
+        return self.data_dir / "app-api.json"
 
     @property
     def db_file(self) -> Path:
@@ -215,10 +228,11 @@ def load_config(data_dir: Path | None = None) -> Config:
         for key in ("timezone", "quiet_hours", "quiet_shift_to", "brief_time", "plan_time", "weekly_report_time"):
             if key in raw:
                 setattr(cfg, key, str(raw[key]))
-        if "suggestions" in raw:
-            cfg.suggestions = bool(raw["suggestions"])
+        for key in ("suggestions", "keep_awake_on_ac", "app_api"):
+            if key in raw:
+                setattr(cfg, key, bool(raw[key]))
         for key in ("travel_minutes", "block_max_minutes", "break_minutes", "daily_max_minutes",
-                    "todo_daily_minutes", "block_remind_minutes", "weekly_report_weekday"):
+                    "todo_daily_minutes", "block_remind_minutes", "weekly_report_weekday", "app_api_port"):
             if key in raw:
                 setattr(cfg, key, int(raw[key]))
         if "reminder_offsets" in raw:
@@ -244,15 +258,41 @@ def write_templates(data_dir: Path) -> list[Path]:
 
 def set_config_value(cfg: Config, key: str, value_toml: str) -> None:
     """Ghi đè một dòng `key = ...` trong config.toml (giữ nguyên các dòng khác)."""
-    lines = cfg.config_file.read_text(encoding="utf-8").splitlines()
-    done = False
+    set_config_values(cfg, {key: value_toml})
+
+
+def set_config_values(cfg: Config, values: dict[str, str]) -> None:
+    """Ghi đè nhiều dòng `key = ...` một lần; giữ chú thích cuối dòng (`  # ...`) và các dòng khác.
+
+    Giá trị là TOML đã viết sẵn (ví dụ "'21:00'", "true", "['4d', '2d']") và không chứa dấu #.
+    """
+    path = cfg.config_file
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    left = dict(values)
     for i, line in enumerate(lines):
-        if line.split("=", 1)[0].strip() == key and not line.lstrip().startswith("#"):
-            lines[i] = f"{key} = {value_toml}"
-            done = True
-    if not done:
-        lines.append(f"{key} = {value_toml}")
-    cfg.config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if line.lstrip().startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if key not in left:
+            continue
+        value = left.pop(key)
+        rest = line.split("=", 1)[1]
+        comment = ""
+        hash_at = rest.find("#")
+        if hash_at >= 0 and rest[:hash_at].count("'") % 2 == 0 and rest[:hash_at].count('"') % 2 == 0:
+            comment = rest[hash_at:]
+            pad = len(rest[:hash_at]) - len(rest[:hash_at].rstrip())
+            body = f"{key} = {value}"
+            width = len(line.split("=", 1)[0]) + 1 + len(rest[:hash_at].rstrip())  # giữ cột chú thích
+            comment = " " * max(1, width + pad - len(body)) + comment
+            lines[i] = body + comment
+        else:
+            lines[i] = f"{key} = {value}"
+    for key, value in left.items():
+        lines.append(f"{key} = {value}")
+    tmp = path.with_suffix(".toml.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def find_claude_exe() -> Path | None:

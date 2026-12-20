@@ -142,6 +142,36 @@ cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọ
 | Báo cáo tuần | Chủ Nhật 20:30 (`weekly_report_weekday`, `weekly_report_time`), hoặc `/tuan`: task, deadline (đúng hạn / trễ / quá hạn), giờ làm so với kế hoạch, 7 ngày tới, kèm 2-3 câu nhận xét của model hỏi đáp. |
 | Gợi ý | Deadline chậm tiến độ, tuần tới quá tải, rảnh ≥ 2 giờ. Tối đa 2 lần/ngày, cách nhau ≥ 3 giờ, chỉ 08:00–20:30. Code soạn câu, không gọi Claude. Tắt: `suggestions = false`. |
 
+## App Souler trên máy (giai đoạn 7)
+
+Ngồi ở máy thì dùng app thay cho gõ lệnh Telegram; Telegram vẫn chạy như cũ khi ra ngoài.
+
+| | |
+|---|---|
+| Mở | `Ctrl + Alt + S` ở bất cứ đâu (hiện / ẩn). App tự mở cùng Windows và chạy ngầm ở khay; bấm X = thu xuống khay. Thoát hẳn: chuột phải biểu tượng ở khay → Thoát hẳn. Mở lại: bấm đúp `D:\Souler\mo-souler-app.cmd`. |
+| Hôm nay | Việc đang diễn ra (chữ lớn, đếm ngược), cả ngày theo trục thời gian, deadline sắp tới, gợi ý khoảng rảnh. Đã làm / Bỏ lỡ cho khung đang chạy. |
+| Lịch tuần | Lưới 7 ngày: lịch học, giờ bận, khung đã duyệt, khung **dự kiến** (nét đứt, Souler xếp thử, chưa duyệt), vạch hạn deadline. Bấm một khung để xem / đánh dấu; "Lập lịch ngày mai" gửi lịch để duyệt ngay trong app. |
+| Deadline | Thêm bằng lời (Souler hỏi lại Lưu / Sửa / Bỏ), sửa trực tiếp bằng form (tên, hạn, thời lượng, mốc nhắc, ghi chú), đánh dấu xong, xoá. |
+| Hỏi đáp | **Chung một cuộc trò chuyện với Telegram** (cùng ngữ cảnh, trí nhớ, luật nối tiếp 30 phút); mỗi tin ghi nguồn "qua Telegram" / "trên máy". Trả lời gửi từ app chỉ hiện trong app. |
+| Cài đặt | Ghi vào `config.toml` (giữ chú thích), Souler áp dụng ngay không cần khởi động lại. "Mở cùng Windows" áp dụng ngay. |
+
+**Cách app nói chuyện với Souler:** Souler mở cổng nội bộ chỉ trên `127.0.0.1` (cổng ngẫu nhiên). Số cổng và mã
+bí mật (sinh mới mỗi lần Souler khởi động) nằm trong `souler-data\app-api.json`, chỉ tài khoản của bạn đọc được.
+Tiến trình chính của app đọc file đó và gọi cổng; giao diện không thấy mã. Cổng từ chối yêu cầu thiếu / sai mã,
+yêu cầu từ trình duyệt (có header Origin) và Host lạ. `souler agent-check` kiểm tra thêm: tài khoản task đọc
+`app-api.json` bị chặn, gọi cổng bị từ chối (401). Tắt cổng: `app_api = false`.
+
+Mã nguồn app: `desktop\` (Electron + React + TypeScript, Vite, Base UI, Motion; font Be Vietnam Pro + JetBrains
+Mono đóng gói sẵn). Dữ liệu của app (cache, vị trí trang): `souler-data\desktop`.
+
+```
+cd D:\Souler\souler\desktop
+npm install                          # ELECTRON_CACHE đã đặt sang D:\Souler\.tools\electron-cache
+node node_modules\electron\install.js   # nếu chưa có node_modules\electron\dist (npm này không tự chạy)
+npm run build                        # kiểm tra kiểu + build giao diện vào dist\
+npm start                            # chạy app
+```
+
 ## Tài khoản Windows riêng cho task (lớp bảo vệ thứ hai)
 
 `/task` chạy dưới tài khoản thường `souler-agent` (không phải admin, ẩn khỏi màn hình đăng nhập).
