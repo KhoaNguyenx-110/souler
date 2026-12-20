@@ -76,6 +76,9 @@ class LocalApi:
         r("GET", r"/api/chat", self.chat_history)
         r("POST", r"/api/chat", self.chat_send)
         r("POST", r"/api/chat/new", self.chat_new)
+        r("GET", r"/api/chats/(?P<id>\d+)", self.chat_past)
+        r("DELETE", r"/api/chats/(?P<id>\d+)", self.chat_delete)
+        r("DELETE", r"/api/chats", self.chat_delete_all)
         r("POST", r"/api/callback", self.callback)
         r("GET", r"/api/settings", self.settings_get)
         r("PUT", r"/api/settings", self.settings_put)
@@ -258,9 +261,9 @@ class LocalApi:
 
     async def chat_history(self, q, d):
         try:
-            limit = max(1, min(200, int(q.get("limit", 80))))
+            limit = max(1, min(1000, int(q.get("limit", 400))))
         except ValueError:
-            limit = 80
+            limit = 400
         return self.views.chat(limit)
 
     async def chat_send(self, q, d):
@@ -272,9 +275,34 @@ class LocalApi:
         return {"messages": await self._collect(lambda: self.app.route(text))}
 
     async def chat_new(self, q, d):
-        self.app.store.kv_set("chat_session", "")
-        self.app.store.kv_set("chat_at", "0")
-        return {"ok": True}
+        """Kết thúc cuộc đang mở; Telegram nhận dòng báo (gọi ngoài sink nên tin đi Telegram)."""
+        from .app import NEW_CONV_FROM_APP
+
+        started = await self.app.new_conversation("app")
+        if started:
+            await self.app.notify(NEW_CONV_FROM_APP)
+        return {"started": started}
+
+    async def chat_delete(self, q, d):
+        cid = int(q["id"])
+        c = self.app.store.conversation(cid)
+        if not c:
+            raise ApiError(404, "Không thấy cuộc trò chuyện đó.")
+        if c["status"] != "closed":
+            raise ApiError(400, "Cuộc đang mở không xoá được. Mở cuộc mới trước rồi xoá cuộc này.")
+        n, freed = await self.app.memory.delete_conversations([cid])
+        return {"deleted": n, "freed_bytes": freed}
+
+    async def chat_delete_all(self, q, d):
+        ids = [c["id"] for c in self.app.store.closed_conversations(10_000)]
+        n, freed = await self.app.memory.delete_conversations(ids)
+        return {"deleted": n, "freed_bytes": freed}
+
+    async def chat_past(self, q, d):
+        data = self.views.conversation(int(q["id"]))
+        if data is None:
+            raise ApiError(404, "Không thấy cuộc trò chuyện đó (có thể đã quá 30 ngày nên được dọn).")
+        return data
 
     async def callback(self, q, d):
         data = str(d.get("data") or "")

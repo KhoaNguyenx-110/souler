@@ -7,13 +7,12 @@ Chỉ đọc và tính toán, không gửi tin. Mọi thời điểm trả về 
 from __future__ import annotations
 
 import re
-import time as _time
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from . import agent
 from .deadlines import TAG_RE as DEADLINE_TAG_RE
-from .memory import MEM_TAG_RE
+from .memory import LONG_DAYS, LONG_TURNS, MEM_TAG_RE, short_title
 from .planner import CLASS, DEADLINE, PlanResult, free_spans, plan
 from .report import _pct, model_name
 from .store import DL_ACTIVE, DL_DONE, STATUS_VI
@@ -24,7 +23,6 @@ if TYPE_CHECKING:
     from .app import Souler
 
 WEEKDAYS_SHORT = ["T2", "T3", "T4", "T5", "T6", "T7", "CN"]
-SESSION_GAP_S = 30 * 60
 WARN_HOURS = 72            # deadline còn ≤ 72 giờ mà còn phần chưa xếp lịch: tô hổ phách
 SUGGEST_FREE_MIN = 60      # khoảng rảnh tối thiểu để gợi ý trên trang Hôm nay
 
@@ -271,20 +269,30 @@ class AppViews:
             return f"(Đề xuất việc từ từ: {t['title']})" if t else "(Đề xuất việc từ từ)"
         return MEM_TAG_RE.sub("", text or "").strip()
 
-    def chat(self, limit: int = 80) -> dict:
+    def _turns(self, conv_id: int, limit: int = 400) -> list[dict]:
         tz = self.tt.tz
-        sid = self.store.kv_get("chat_session")
-        last_at = float(self.store.kv_get("chat_at", "0") or 0)
-        active = bool(sid) and _time.time() - last_at < SESSION_GAP_S
-        turns = []
-        for r in self.store.recent_turns(limit):
+        out = []
+        for r in self.store.conv_turns(conv_id)[-limit:]:
             text = r["text"] if r["role"] == "owner" else self.clean_answer(r["text"])
-            if not text:
-                continue
-            keys = r.keys()
-            turns.append({"id": r["id"], "role": r["role"], "text": text, "at": _iso(datetime.fromtimestamp(r["at"], tz)),
-                          "via": (r["via"] if "via" in keys else None) or "telegram", "session": r["session_id"],
-                          "current": active and r["session_id"] == sid})
+            if text:
+                out.append({"id": r["id"], "role": r["role"], "text": text,
+                            "at": _iso(datetime.fromtimestamp(r["at"], tz)), "via": r["via"] or "telegram"})
+        return out
+
+    def _conv_head(self, c) -> dict:
+        tz = self.tt.tz
+        first = next((r["text"] for r in self.store.conv_turns(c["id"]) if r["role"] == "owner"), "")
+        ts = lambda v: _iso(datetime.fromtimestamp(v, tz)) if v else None  # noqa: E731
+        return {"id": c["id"], "title": c["title"] or short_title(first) or "Cuộc trò chuyện",
+                "summary": c["summary"] or "", "status": c["status"], "started_at": ts(c["started_at"]),
+                "ended_at": ts(c["ended_at"]), "turns": self.store.conv_owner_turns(c["id"]),
+                "closed_via": c["closed_via"] or "", "summarizing": c["status"] == "closed" and not c["summary"]}
+
+    def chat(self, limit: int = 400) -> dict:
+        conv = self.store.open_conversation()
+        current = self._conv_head(conv) if conv else None
+        turns = self._turns(conv["id"], limit) if conv else []
+        past = [self._conv_head(c) for c in self.store.closed_conversations()]
         waiting = ""
         if self.app.deadlines.editing:
             waiting = "Souler đang chờ bạn nhắn phần cần sửa của đề xuất deadline."
@@ -292,9 +300,16 @@ class AppViews:
             waiting = "Souler đang chờ bạn nhắn điều muốn đổi trong lịch."
         elif self.tt.editing:
             waiting = "Souler đang chờ bạn nhắn phần cần sửa của đề xuất."
-        return {"turns": turns, "session_active": active,
-                "continues_until": _iso(datetime.fromtimestamp(last_at + SESSION_GAP_S, tz)) if active else None,
-                "waiting": waiting, "model": model_name(self.cfg.chat_model, self.cfg.chat_model)}
+        return {"conversation": current, "turns": turns, "past": past, "waiting": waiting,
+                "model": model_name(self.cfg.chat_model, self.cfg.chat_model),
+                "long_turns": LONG_TURNS, "long_days": LONG_DAYS}
+
+    def conversation(self, conv_id: int) -> dict | None:
+        c = self.store.conversation(conv_id)
+        if not c:
+            return None
+        return {"conversation": self._conv_head(c), "turns": self._turns(conv_id),
+                "model": model_name(self.cfg.chat_model, self.cfg.chat_model)}
 
     # ------------------------------------------------------------------ trạng thái (icon cuối dock)
     def status(self) -> dict:

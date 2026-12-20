@@ -21,7 +21,7 @@ from .config import Config, is_within
 from .deadlines import DeadlineService, parse_tag
 from .timeplan import WEEKDAYS, fmt_dt, fmt_offset, fmt_until, parse_offset
 from .mailer import send_mail
-from .memory import MemoryService
+from .memory import LONG_DAYS, LONG_TURNS, MemoryService
 from .memory import extract as extract_memories
 from .suggest import SuggestService
 from .weekly import WeeklyReport
@@ -68,6 +68,7 @@ Việc từ từ: "khi nào rảnh thì dọn phòng" hoặc /viec <nội dung>
 Mỗi tối {plan_time} Souler gửi lịch ngày mai để duyệt, nhắc trước {remind:g} phút mỗi khung.
 
 TRÍ NHỚ & BÁO CÁO:
+/moi   Mở cuộc trò chuyện mới (dùng chung với app trên máy; cuộc cũ được tóm tắt, xem lại trên app)
 Souler tự nhớ điều quan trọng về bạn khi hỏi đáp (💾 Đã nhớ, có nút Quên đi).
 /nho   Xem trí nhớ · /nho <nội dung>   Thêm · /nho code <nội dung>   Thêm mục về code (dùng cả trong /task)
 /nho xoa <số>   Xoá · /tuan   Báo cáo tuần (tự gửi tối Chủ Nhật {weekly})
@@ -94,10 +95,15 @@ COMMANDS = [
     ("lichhoc", "Thời khoá biểu và giờ bận"),
     ("ban", "Thêm giờ bận: /ban <nội dung>"),
     ("viec", "Việc từ từ: /viec <nội dung>"),
+    ("moi", "Mở cuộc trò chuyện mới"),
     ("nho", "Trí nhớ của Souler: /nho [nội dung]"),
     ("tuan", "Báo cáo tuần"),
     ("help", "Hướng dẫn"),
 ]
+
+
+NEW_CONV_FROM_APP = ("🆕 Cuộc trò chuyện mới (bắt đầu trên máy). Tin bạn nhắn ở đây từ giờ thuộc cuộc mới; "
+                     "cuộc trước đã được tóm tắt.")
 
 
 @dataclass
@@ -372,14 +378,14 @@ class Souler:
             self.queue.put_nowait(Job(t.id, resume=t.runs > 0))
 
     async def notify(self, text: str, markup: dict | None = None, *, by: str | None = None,
-                     card: dict | None = None) -> int | None:
+                     card: dict | None = None, to_telegram: bool = False) -> int | None:
         """Gửi tin cho chủ. Dòng đầu là nhãn: '🧠 <model>' nếu có dùng Claude, '⚙️ Souler' nếu không.
 
         Yêu cầu đến từ app trên máy: tin được gom lại trả về app (kèm `card`: dữ liệu có cấu trúc để app vẽ đẹp),
-        không gửi Telegram.
+        không gửi Telegram, trừ khi `to_telegram=True` (ví dụ báo "cuộc trò chuyện mới" cho Telegram biết).
         """
         sink = channel.current()
-        if sink is not None:
+        if sink is not None and not to_telegram:
             return sink.add(text, by or SOULER_LABEL, markup, card)
         if not self.cfg.owner_chat_id:
             log.warning("Chưa có owner_chat_id, không gửi được: %s", text[:80])
@@ -489,6 +495,8 @@ class Souler:
             await self.notify(self.timetable.classes_text())
         elif cmd == "/nho":
             await self.memory.command(rest)
+        elif cmd in ("/moi", "/new"):
+            await self.start_new_conversation()
         elif cmd == "/tuan":
             self._spawn(self.weekly.send())
         elif cmd == "/ban":
@@ -744,6 +752,8 @@ class Souler:
         elif kind == "mem":
             action, _, arg = rest.partition(":")
             await self.memory.on_callback(action, arg, chat_id, msg_id, msg_text)
+        elif kind == "cv" and rest == "new":
+            await self.start_new_conversation()
         elif kind == "ct":
             await self.continue_task(rest)
         elif kind == "end":
@@ -923,10 +933,10 @@ class Souler:
     # ------------------------------------------------------------------ hỏi đáp
     async def chat(self, text: str) -> None:
         async with self.chat_lock:
-            last_id = self.store.kv_get("chat_session")
-            last_at = float(self.store.kv_get("chat_at", "0") or 0)
-            resume = bool(last_id) and time.time() - last_at < 30 * 60
-            sid = last_id if resume else str(uuid.uuid4())
+            # Một cuộc trò chuyện đang mở, dùng chung cho Telegram và app; chỉ mới khi chủ bấm / gõ /moi.
+            conv = self.store.open_conversation() or self.store.create_conversation()
+            resume = bool(conv["session_id"])
+            sid = conv["session_id"] or str(uuid.uuid4())
             # Lời dặn có giờ hiện tại để Claude hiểu "mai", "thứ 6 tuần sau" và nhận ra deadline.
             system = (CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir) + "\n" + self.deadlines.rules()
                       + "\n" + TIMEPLAN_RULES + "\n" + self.memory.chat_prompt())
@@ -943,12 +953,12 @@ class Souler:
                     extra_env={"SOULER_TASK_ID": "chat", "SOULER_MODE": "chat"},
                     log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None)
             self.remember_rate(run)
-            self.store.kv_set("chat_session", run.session_id or sid)
-            self.store.kv_set("chat_at", str(time.time()))
+            if run.status == COMPLETED:
+                self.store.update_conversation(conv["id"], session_id=run.session_id or sid)
             answer, memories = extract_memories(run.result_text) if run.status == COMPLETED else ("", [])
             if run.status == COMPLETED:
                 via = "app" if channel.current() is not None else "telegram"
-                self.memory.record(run.session_id or sid, text, answer, via=via)
+                self.memory.record(run.session_id or sid, text, answer, via=via, conv_id=conv["id"])
         by = model_label(run.model, self.cfg.chat_model)
         proposal = parse_tag(answer, self.deadlines.tz) if run.status == COMPLETED else None
         other = self.timetable.parse_chat(answer) if run.status == COMPLETED and not proposal else None
@@ -965,3 +975,40 @@ class Souler:
             await self.notify("Souler chưa trả lời được: " + (run.error or "không rõ lỗi")[:800], by=by)
         if memories:
             await self.memory.after_chat(memories)
+        if run.status == COMPLETED:
+            await self.nudge_long_conversation(conv["id"])
+
+    async def nudge_long_conversation(self, conv_id: int) -> None:
+        """Cuộc trò chuyện đã dài: nhắc một lần (không tự cắt, chủ chọn). Mỗi câu hỏi gửi kèm cả cuộc nên tốn lượt."""
+        conv = self.store.conversation(conv_id)
+        if not conv or conv["status"] != "open" or conv["nudged"]:
+            return
+        n = self.store.conv_owner_turns(conv_id)
+        days = (time.time() - (conv["started_at"] or time.time())) / 86400
+        if n < LONG_TURNS and days < LONG_DAYS:
+            return
+        self.store.update_conversation(conv_id, nudged=1)
+        why = f"{n} lượt hỏi đáp" if n >= LONG_TURNS else f"mở từ {int(days)} ngày trước"
+        await self.notify(f"Cuộc trò chuyện này đã dài ({why}). Mỗi câu hỏi Souler gửi kèm cả cuộc nên tốn lượt dùng "
+                          "hơn. Mở cuộc mới thì Souler vẫn nhớ qua trí nhớ và bản tóm tắt cuộc này.",
+                          buttons([("Mở cuộc mới", "cv:new")]))
+
+    async def new_conversation(self, via: str) -> bool:
+        """Kết thúc cuộc đang mở (Haiku đặt tên + tóm tắt ở vòng nền). False nếu đang là cuộc mới rồi."""
+        async with self.chat_lock:
+            conv = self.store.open_conversation()
+            if not conv or not self.store.conv_owner_turns(conv["id"]):
+                return False
+            self.store.close_conversation(conv["id"], via=via)
+        log.info("Mở cuộc trò chuyện mới (từ %s)", via)
+        return True
+
+    async def start_new_conversation(self) -> None:
+        """/moi trên Telegram, hoặc nút "Mở cuộc mới". Mở từ app thì Telegram cũng nhận dòng báo."""
+        from_app = channel.current() is not None
+        if not await self.new_conversation("app" if from_app else "telegram"):
+            await self.notify("Bạn đang ở một cuộc trò chuyện mới rồi.")
+            return
+        await self.notify("Đã mở cuộc trò chuyện mới. Cuộc trước được tóm tắt để Souler vẫn nhớ ý chính.")
+        if from_app:
+            await self.notify(NEW_CONV_FROM_APP, to_telegram=True)

@@ -156,16 +156,28 @@ export type ChatTurn = {
   text: string;
   at: string;
   via: 'telegram' | 'app' | string;
-  session: string;
-  current: boolean;
+};
+export type ConversationHead = {
+  id: number;
+  title: string;
+  summary: string;
+  status: 'open' | 'closed';
+  started_at: string | null;
+  ended_at: string | null;
+  turns: number;
+  closed_via: string;
+  summarizing: boolean;
 };
 export type ChatHistory = {
+  conversation: ConversationHead | null;
   turns: ChatTurn[];
-  session_active: boolean;
-  continues_until: string | null;
+  past: ConversationHead[];
   waiting: string;
   model: string;
+  long_turns: number;
+  long_days: number;
 };
+export type PastConversation = { conversation: ConversationHead; turns: ChatTurn[]; model: string };
 
 export type Status = {
   running: boolean;

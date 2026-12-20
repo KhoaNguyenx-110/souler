@@ -7,18 +7,23 @@ Trí nhớ:
 - /nho: xem; /nho <nội dung>: tự thêm; /nho code <nội dung>: thêm mục về code; /nho xoa <số>: xoá.
 - Hỏi đáp và báo cáo tuần thấy toàn bộ trí nhớ; /task chỉ thấy các mục "code".
 
-Ngữ cảnh: mỗi lượt hỏi đáp được ghi lại; phiên kết thúc (im lặng 30 phút) thì Haiku tóm tắt 1-3 câu.
-Tóm tắt 7 ngày gần nhất được đưa vào lời dặn mỗi lần hỏi đáp.
+Ngữ cảnh: mỗi lượt hỏi đáp được ghi vào cuộc trò chuyện đang mở. Cuộc chỉ kết thúc khi chủ bấm "Cuộc trò chuyện
+mới" trên app hoặc gõ /moi (chốt 20/12: bỏ luật 30 phút); lúc đó Haiku đặt tên + tóm tắt 1-3 câu.
+Tóm tắt các cuộc đã kết thúc trong 7 ngày được đưa vào lời dặn mỗi lần hỏi đáp; cuộc cũ giữ 30 ngày để xem lại.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import re
+import shutil
 import time
 import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .telegram import buttons
@@ -30,8 +35,11 @@ log = logging.getLogger("souler.memory")
 
 MEM_TAG_RE = re.compile(r"<souler-memory>\s*(\{.*?\})\s*</souler-memory>", re.DOTALL)
 PERSONAL, CODE = "personal", "code"
-SESSION_GAP_S = 30 * 60        # im lặng bấy nhiêu thì coi như hết một cuộc trò chuyện
 CONTEXT_DAYS = 7               # chủ chọn: nhớ tóm tắt 7 ngày
+KEEP_DAYS = 30                 # chủ chọn: cuộc trò chuyện cũ giữ 30 ngày để xem lại
+LONG_TURNS = 40                # cuộc dài từ bấy nhiêu lượt hỏi thì nhắc mở cuộc mới (một lần)
+LONG_DAYS = 3                  # hoặc đã mở bấy nhiêu ngày
+MAX_TITLE_LEN = 80
 MAX_MEMORY_LEN = 300
 MAX_TURN_LEN = 2000
 MAX_PROMPT_MEMORIES = 80
@@ -75,9 +83,10 @@ Souler to forget something, tell them to use /nho.
 SUMMARY_PROMPT = """\
 Dưới đây là một cuộc trò chuyện giữa chủ và Souler (trợ lý).
 
-1) Viết bản tóm tắt 1-3 câu tiếng Việt, giữ chi tiết cụ thể (tên, con số, quyết định, việc còn dở) để lần sau
-tiếp tục được. Chỉ viết bản tóm tắt, không tiêu đề.
-2) Sau bản tóm tắt, nếu chủ có nói điều LÂU DÀI về bản thân (đang học gì, dùng công cụ gì, dự án, mục tiêu, thói
+1) Dòng đầu tiên: "Tên: " + tên ngắn 3-8 từ tiếng Việt nói lên cuộc trò chuyện (ví dụ "Tên: Bài tập Compose đếm số").
+2) Dòng tiếp theo: bản tóm tắt 1-3 câu tiếng Việt, giữ chi tiết cụ thể (tên, con số, quyết định, việc còn dở) để
+lần sau tiếp tục được.
+3) Sau bản tóm tắt, nếu chủ có nói điều LÂU DÀI về bản thân (đang học gì, dùng công cụ gì, dự án, mục tiêu, thói
 quen, sở thích, muốn được trả lời thế nào) mà CHƯA có trong danh sách Souler đã nhớ, thêm mỗi điều một dòng
 (tối đa 2), "kind" là "code" nếu về lập trình / dự án / công cụ, còn lại là "personal":
 <souler-memory>{{"text": "<điều cần nhớ, ngắn>", "kind": "personal"}}</souler-memory>
@@ -242,11 +251,12 @@ class MemoryService:
                 await self.app.notify(note.removeprefix("→ "))
 
     # ------------------------------------------------------------------ ngữ cảnh hỏi đáp
-    def record(self, session_id: str, owner_text: str, answer: str, via: str = "telegram") -> None:
+    def record(self, session_id: str, owner_text: str, answer: str, via: str = "telegram", conv_id: int = 0) -> None:
         now = time.time()
-        self.store.add_turn(session_id, "owner", owner_text[:MAX_TURN_LEN], now, via=via)
+        self.store.add_turn(session_id, "owner", owner_text[:MAX_TURN_LEN], now, via=via, conv_id=conv_id)
         if answer.strip():
-            self.store.add_turn(session_id, "souler", answer.strip()[:MAX_TURN_LEN], now + 0.001, via=via)
+            self.store.add_turn(session_id, "souler", answer.strip()[:MAX_TURN_LEN], now + 0.001, via=via,
+                                conv_id=conv_id)
 
     @staticmethod
     def transcript(rows) -> str:
@@ -255,34 +265,40 @@ class MemoryService:
         return text[-8000:]
 
     async def summarize_pending(self) -> int:
-        """Tóm tắt các phiên hỏi đáp đã xong (mỗi lần gọi tối đa 3 phiên). Trả về số phiên đã tóm tắt."""
+        """Đặt tên + tóm tắt các cuộc trò chuyện đã kết thúc (mỗi lần tối đa 3 cuộc). Trả về số cuộc đã xong."""
         if self._summarizing:
             return 0
         self._summarizing = True
         n = 0
         try:
-            for row in self.store.unsummarized_sessions(time.time() - SESSION_GAP_S)[:3]:
-                sid = row["session_id"]
-                summary, found = await self._summarize(self.transcript(self.store.turns(sid)))
+            for conv in self.store.unsummarized_conversations()[:3]:
+                rows = self.store.conv_turns(conv["id"])
+                first = next((r["text"] for r in rows if r["role"] == "owner"), "")
+                if not rows:  # cuộc trống (không nên có): đóng hẳn cho gọn
+                    self.store.update_conversation(conv["id"], summary="(trống)", title=conv["title"] or "(trống)")
+                    continue
+                title, summary, found = await self._summarize(self.transcript(rows))
                 if found:  # lớp dự phòng: điều đáng nhớ mà lúc hỏi đáp Claude chưa gắn thẻ
                     await self.after_chat(found, quiet_ok=False)
                 if not summary:
-                    fails = int(self.store.kv_get(f"sum_fail:{sid}", "0") or 0) + 1
-                    self.store.kv_set(f"sum_fail:{sid}", str(fails))
+                    fails = (conv["sum_fails"] or 0) + 1
+                    self.store.update_conversation(conv["id"], sum_fails=fails)
                     if fails < 3:
                         continue
-                    first = next((r["text"] for r in self.store.turns(sid) if r["role"] == "owner"), "")
                     summary = f"Chủ hỏi: {first[:200]}"  # tóm tắt dự phòng khi Claude lỗi mãi
-                self.store.add_summary(sid, summary, row["started_at"], row["ended_at"])
+                self.store.update_conversation(conv["id"], summary=summary,
+                                               title=title or conv["title"] or short_title(first))
                 n += 1
-            now = time.time()
-            self.store.prune_chat(now - 2 * CONTEXT_DAYS * 86400, now - 30 * 86400)
+            old = [c["id"] for c in self.store.closed_conversations(1000)
+                   if (c["ended_at"] or 0) < time.time() - KEEP_DAYS * 86400]
+            if old:  # giữ 30 ngày (chủ chọn), rồi xoá hết dấu vết như khi chủ tự xoá
+                await self.delete_conversations(old)
         finally:
             self._summarizing = False
         return n
 
-    async def _summarize(self, transcript: str) -> tuple[str, list[tuple[str, str]]]:
-        """(bản tóm tắt, các điều đáng nhớ Haiku nhặt được). Lỗi: ("", [])."""
+    async def _summarize(self, transcript: str) -> tuple[str, str, list[tuple[str, str]]]:
+        """(tên, bản tóm tắt, các điều đáng nhớ Haiku nhặt được). Lỗi: ("", "", [])."""
         from .claude_runner import COMPLETED
         prompt = SUMMARY_PROMPT.format(memories="\n".join(self.memory_lines()) or "(chưa có)", transcript=transcript)
         run = await self.app.runner(
@@ -292,10 +308,96 @@ class MemoryService:
         self.app.remember_rate(run)
         if run.status != COMPLETED or run.is_error:
             log.warning("Tóm tắt hỏi đáp lỗi: %s", (run.error or run.result_text)[-200:])
-            return "", []
+            return "", "", []
         clean, found = extract(run.result_text)
-        return " ".join(clean.split())[:600], found
+        title = ""
+        m = re.match(r"\s*(?:\*\*)?Tên(?:\*\*)?\s*:\s*(.+)", clean)
+        if m:
+            title = m.group(1).strip().strip("*\"' ")[:MAX_TITLE_LEN]
+            clean = clean[m.end():]
+        return title, " ".join(clean.split())[:600], found
 
     async def tick(self) -> None:
-        if self.store.unsummarized_sessions(time.time() - SESSION_GAP_S):
+        if self.store.unsummarized_conversations():
             await self.summarize_pending()
+
+    async def delete_conversations(self, conv_ids: list[int]) -> tuple[int, int]:
+        """Xoá hết dấu vết các cuộc đã kết thúc (chủ chọn): toàn văn + tên + tóm tắt trong Souler, file phiên Claude
+        Code trên ổ C, các dòng trong logs/chat.jsonl. Điều đã nhớ (/nho) giữ nguyên. Trả về (số cuộc, số byte)."""
+        async with self.app.chat_lock:  # không xoá giữa lúc đang hỏi đáp (chat.jsonl đang được ghi)
+            ids: set[str] = set()
+            n = 0
+            for cid in conv_ids:
+                c = self.store.conversation(cid)
+                if not c or c["status"] != "closed":
+                    continue
+                ids |= self.store.conv_session_ids(cid)
+                self.store.delete_conversation(cid)
+                n += 1
+            freed = await asyncio.to_thread(delete_session_files, ids)
+            freed += await asyncio.to_thread(strip_log_lines, self.cfg.logs_dir / "chat.jsonl", ids)
+        if n:
+            log.info("Đã xoá %d cuộc trò chuyện (%d byte)", n, freed)
+        return n, freed
+
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def claude_projects_dir() -> Path:
+    """Nơi Claude Code (tài khoản của chủ) lưu các phiên: ~/.claude/projects (ổ C)."""
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    return Path(base) / "projects"
+
+
+def delete_session_files(session_ids: set[str], projects: Path | None = None) -> int:
+    """Xoá file phiên Claude Code của đúng các mã phiên này (<mã>.jsonl và thư mục <mã>/). Trả về số byte."""
+    ids = {s for s in session_ids if _UUID_RE.fullmatch(s or "")}  # chỉ mã UUID: không bao giờ xoá nhầm file khác
+    if not ids:
+        return 0
+    projects = projects or claude_projects_dir()
+    freed = 0
+    try:
+        dirs = [d for d in projects.iterdir() if d.is_dir()]
+    except OSError:
+        return 0
+    for d in dirs:
+        for sid in ids:
+            f = d / f"{sid}.jsonl"
+            try:
+                if f.is_file():
+                    freed += f.stat().st_size
+                    f.unlink()
+            except OSError as e:
+                log.warning("Không xoá được %s: %s", f, e)
+            sub = d / sid
+            if sub.is_dir():
+                for p in sub.rglob("*"):
+                    if p.is_file():
+                        try:
+                            freed += p.stat().st_size
+                        except OSError:
+                            pass
+                shutil.rmtree(sub, ignore_errors=True)
+    return freed
+
+
+def strip_log_lines(log_file: Path, session_ids: set[str]) -> int:
+    """Bỏ khỏi logs/chat.jsonl các dòng của những phiên này. Trả về số byte bớt được."""
+    ids = {s for s in session_ids if _UUID_RE.fullmatch(s or "")}
+    if not ids or not log_file.is_file():
+        return 0
+    before = log_file.stat().st_size
+    tmp = log_file.with_suffix(".jsonl.tmp")
+    with open(log_file, encoding="utf-8", errors="replace") as src, open(tmp, "w", encoding="utf-8") as dst:
+        for line in src:
+            if not any(sid in line for sid in ids):
+                dst.write(line)
+    os.replace(tmp, log_file)
+    return max(0, before - log_file.stat().st_size)
+
+
+def short_title(text: str, n: int = 60) -> str:
+    """Tên tạm cho cuộc trò chuyện: câu hỏi đầu tiên, cắt ngắn."""
+    t = " ".join(text.split())
+    return t if len(t) <= n else t[: n - 1].rstrip() + "…"

@@ -187,7 +187,8 @@ class DeadlineService:
             system_prompt=CHAT_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir) + "\n" + self.rules(),
             time_limit_s=self.cfg.chat_limit_minutes * 60,
             extra_env={"SOULER_TASK_ID": "deadline", "SOULER_MODE": "chat"},
-            log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None)
+            log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None,
+            persist_session=False)  # gọi một lần, không nối tiếp: khỏi để lại file phiên trên ổ C
         self.app.remember_rate(run)
         return parse_tag(run.result_text, self.tz), run.result_text or run.error, \
             model_label(run.model, self.cfg.chat_model)

@@ -1476,3 +1476,131 @@ input[type='number']::-webkit-inner-spin-button {
   outline: 2px solid var(--amber);
   outline-offset: -1px;
 }
+
+/* ------------------------------------------------------------------ Hỏi đáp: danh sách cuộc trò chuyện */
+.chat-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  display: flex;
+  gap: 36px;
+}
+.chat-layout > .chat-inner {
+  margin: 0;
+  min-width: 0;
+}
+.conv-list {
+  flex: 0 0 248px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+}
+.conv-sub {
+  margin-top: 14px;
+}
+.conv-past {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -4px;
+  padding: 0 4px 8px;
+}
+.conv-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: var(--r-inner);
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  transition: background-color var(--t) var(--ease);
+}
+.conv-item:hover {
+  background: #15171a;
+}
+.conv-item.sel {
+  background: var(--surface);
+  color: var(--text);
+}
+.conv-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: 14px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.live-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+.past-title {
+  overflow-wrap: anywhere;
+}
+.past-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 20px;
+  border-radius: var(--r-inner);
+  background: var(--surface);
+}
+.past-summary p {
+  margin: 0;
+}
+@media (max-width: 1040px) {
+  .conv-list {
+    flex-basis: 200px;
+  }
+}
+
+.conv-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.conv-row .conv-item {
+  padding-right: 40px;
+}
+.conv-del {
+  position: absolute;
+  right: 6px;
+  opacity: 0;
+  color: var(--text-3);
+  transition: opacity var(--t) var(--ease);
+}
+.conv-row:hover .conv-del,
+.conv-row:focus-within .conv-del,
+.conv-row.sel .conv-del {
+  opacity: 1;
+}
+.conv-del:hover:not(:disabled) {
+  color: var(--amber);
+}
+.conv-del-all {
+  align-self: flex-start;
+  color: var(--text-4);
+}
+.conv-del-all:hover:not(:disabled) {
+  color: var(--amber);
+}
+.conv-notice {
+  margin: 0;
+}

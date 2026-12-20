@@ -20,6 +20,7 @@ def cfg(tmp_path, monkeypatch) -> Config:
     (data / "config.toml").write_text(
         f"allowed_root = '{root}'\nowner_chat_id = 111\napproval_wait_minutes = 1\n", encoding="utf-8")
     monkeypatch.setenv("SOULER_DATA", str(data))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))  # test không đụng ~/.claude thật
     return c
 
 

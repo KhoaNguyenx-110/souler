@@ -138,7 +138,7 @@ cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọ
 | Trí nhớ | Khi hỏi đáp, Claude gắn thẻ `<souler-memory>` nếu bạn nói điều lâu dài về mình (không tốn thêm lượt gọi). Souler bỏ thẻ khỏi câu trả lời, chặn thông tin nhạy cảm (mật khẩu, OTP, số thẻ / tài khoản / CCCD / điện thoại, token), bỏ trùng, tách mục bị gộp, rồi nhắn "💾 Đã nhớ" kèm nút Quên đi. |
 | `/nho` | Xem · `/nho <nội dung>` thêm · `/nho code <nội dung>` thêm mục về code · `/nho xoa <số>` xoá |
 | Ai thấy trí nhớ | Hỏi đáp và báo cáo tuần: toàn bộ. `/task`: chỉ các mục `[code]`. |
-| Ngữ cảnh | Im lặng 30 phút = hết một cuộc trò chuyện. Haiku tóm tắt 1-3 câu (và nhặt điều đáng nhớ bị sót; trong giờ yên tĩnh chỉ lưu, không nhắn). Tóm tắt 7 ngày gần nhất được đưa vào mỗi lần hỏi đáp. |
+| Cuộc trò chuyện | Luôn có một cuộc đang mở, dùng chung cho Telegram và app. Chỉ sang cuộc mới khi bạn bấm "Cuộc trò chuyện mới" trên app hoặc gõ `/moi` (bỏ luật 30 phút từ 20/12). Lúc đó Haiku đặt tên + tóm tắt 1-3 câu cuộc vừa xong (và nhặt điều đáng nhớ bị sót; trong giờ yên tĩnh chỉ lưu, không nhắn). Tóm tắt các cuộc trong 7 ngày được đưa vào mỗi lần hỏi đáp; cuộc cũ xem lại được trên app trong 30 ngày. Cuộc dài (từ 40 lượt hoặc mở quá 3 ngày) thì Souler nhắc một lần kèm nút "Mở cuộc mới". |
 | Báo cáo tuần | Chủ Nhật 20:30 (`weekly_report_weekday`, `weekly_report_time`), hoặc `/tuan`: task, deadline (đúng hạn / trễ / quá hạn), giờ làm so với kế hoạch, 7 ngày tới, kèm 2-3 câu nhận xét của model hỏi đáp. |
 | Gợi ý | Deadline chậm tiến độ, tuần tới quá tải, rảnh ≥ 2 giờ. Tối đa 2 lần/ngày, cách nhau ≥ 3 giờ, chỉ 08:00–20:30. Code soạn câu, không gọi Claude. Tắt: `suggestions = false`. |
 
@@ -152,7 +152,7 @@ Ngồi ở máy thì dùng app thay cho gõ lệnh Telegram; Telegram vẫn ch�
 | Hôm nay | Việc đang diễn ra (chữ lớn, đếm ngược), cả ngày theo trục thời gian, deadline sắp tới, gợi ý khoảng rảnh. Đã làm / Bỏ lỡ cho khung đang chạy. |
 | Lịch tuần | Lưới 7 ngày: lịch học, giờ bận, khung đã duyệt, khung **dự kiến** (nét đứt, Souler xếp thử, chưa duyệt), vạch hạn deadline. Bấm một khung để xem / đánh dấu; "Lập lịch ngày mai" gửi lịch để duyệt ngay trong app. |
 | Deadline | Thêm bằng lời (Souler hỏi lại Lưu / Sửa / Bỏ), sửa trực tiếp bằng form (tên, hạn, thời lượng, mốc nhắc, ghi chú), đánh dấu xong, xoá. |
-| Hỏi đáp | **Chung một cuộc trò chuyện với Telegram** (cùng ngữ cảnh, trí nhớ, luật nối tiếp 30 phút); mỗi tin ghi nguồn "qua Telegram" / "trên máy". Trả lời gửi từ app chỉ hiện trong app. |
+| Hỏi đáp | **Chung một cuộc trò chuyện với Telegram** (cùng ngữ cảnh, trí nhớ); mỗi tin ghi nguồn "qua Telegram" / "trên máy". Trả lời gửi từ app chỉ hiện trong app. Cột trái: cuộc đang mở và các cuộc đã kết thúc (tên, tóm tắt, xem lại toàn văn). "Cuộc trò chuyện mới" (có hỏi xác nhận) kết thúc cuộc hiện tại và báo sang Telegram. Xoá từng cuộc cũ hoặc tất cả cuộc cũ: xoá hết dấu vết (toàn văn, tên, tóm tắt trong Souler; file phiên Claude Code trên ổ C, khoảng 270 KB/cuộc; các dòng trong `logs\chat.jsonl`), trí nhớ `/nho` giữ nguyên. Cuộc quá 30 ngày được dọn theo cùng cách. |
 | Cài đặt | Ghi vào `config.toml` (giữ chú thích), Souler áp dụng ngay không cần khởi động lại. "Mở cùng Windows" áp dụng ngay. |
 
 **Cách app nói chuyện với Souler:** Souler mở cổng nội bộ chỉ trên `127.0.0.1` (cổng ngẫu nhiên). Số cổng và mã

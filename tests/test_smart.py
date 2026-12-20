@@ -141,32 +141,94 @@ def test_nho_commands(env):
     assert len(app.store.memories()) == 1
 
 
-# ---------------------------------------------------------------- ngữ cảnh hỏi đáp
-def test_finished_chat_is_summarized_and_used_later(env):
+# ---------------------------------------------------------------- cuộc trò chuyện & ngữ cảnh
+def closed_conv(app, owner, answer):
+    c = app.store.create_conversation()
+    app.memory.record("s1", owner, answer, conv_id=c["id"])
+    app.store.close_conversation(c["id"], via="telegram")
+    return c
+
+
+def test_conversation_stays_open_until_moi_then_is_named_and_summarized(env):
     app, replies, calls, _ = env
-    replies.append("Kotlin hay Java? Kotlin dễ hơn cho Android.")
+    replies.append("Kotlin dễ hơn cho Android.")
     say(app, "nên học Kotlin hay Java")
-    sid = app.store.kv_get("chat_session")
-    assert [r["role"] for r in app.store.turns(sid)] == ["owner", "souler"]
-    assert asyncio.run(app.memory.summarize_pending()) == 0  # phiên chưa kết thúc (chưa im lặng 30 phút)
-    app.store.db.execute("UPDATE chat_turns SET at = at - 3600")
-    replies.append("Chủ hỏi nên học Kotlin hay Java; Souler khuyên Kotlin cho Android.")
+    conv = app.store.open_conversation()
+    assert [r["role"] for r in app.store.conv_turns(conv["id"])] == ["owner", "souler"]
+    assert asyncio.run(app.memory.summarize_pending()) == 0  # cuộc chưa kết thúc
+    # im lặng lâu vẫn là cùng một cuộc (bỏ luật 30 phút)
+    app.store.db.execute("UPDATE chat_turns SET at = at - 7200")
+    app.store.db.execute("UPDATE conversations SET started_at = started_at - 7200")
+    replies.append("Compose là bộ giao diện mới.")
+    say(app, "còn Compose?")
+    assert calls[-1]["resume"] is True and calls[-1]["session_id"] == calls[0]["session_id"]
+    say(app, "/moi")
+    assert "Đã mở cuộc trò chuyện mới" in sent(app)[-1]
+    say(app, "/moi")
+    assert "đang ở một cuộc trò chuyện mới rồi" in sent(app)[-1]
+    replies.append("Tên: Chọn Kotlin hay Java\nChủ hỏi nên học Kotlin hay Java; Souler khuyên Kotlin cho Android.")
     assert asyncio.run(app.memory.summarize_pending()) == 1
     assert calls[-1]["model"] == "haiku" and "Kotlin" in calls[-1]["prompt"]
+    c = app.store.conversation(conv["id"])
+    assert c["status"] == "closed" and c["title"] == "Chọn Kotlin hay Java"
+    assert c["summary"] == "Chủ hỏi nên học Kotlin hay Java; Souler khuyên Kotlin cho Android."
     assert "Souler khuyên Kotlin" in app.memory.chat_prompt()
-    # summaries quá 7 ngày không còn trong lời dặn
-    app.store.db.execute("UPDATE chat_summaries SET ended_at = ended_at - 8 * 86400")
+    # câu tiếp theo mở cuộc mới, không nối phiên Claude cũ
+    replies.append("Chào bạn")
+    say(app, "chào")
+    assert calls[-1]["resume"] is False and app.store.open_conversation()["id"] != conv["id"]
+    # tóm tắt quá 7 ngày không còn trong lời dặn; cuộc quá 30 ngày bị dọn
+    app.store.db.execute("UPDATE conversations SET ended_at = ended_at - 8 * 86400 WHERE id=?", (conv["id"],))
     assert "Souler khuyên Kotlin" not in app.memory.chat_prompt()
+    app.store.db.execute("UPDATE conversations SET ended_at = ended_at - 30 * 86400 WHERE id=?", (conv["id"],))
+    asyncio.run(app.memory.summarize_pending())
+    assert app.store.conversation(conv["id"]) is None and app.store.conv_turns(conv["id"]) == []
+
+
+def test_long_conversation_is_nudged_once(env):
+    app, replies, _, _ = env
+    say(app, "câu 1")
+    conv = app.store.open_conversation()
+    for i in range(38):
+        app.memory.record("s", f"câu {i + 2}", "ok", conv_id=conv["id"])
+    say(app, "câu 40")
+    assert "đã dài (40 lượt hỏi đáp)" in sent(app)[-1]
+    data = app.tg.sent[-1][2]["inline_keyboard"][0][0]["callback_data"]
+    assert data == "cv:new"
+    n = len(app.tg.sent)
+    say(app, "câu 41")
+    assert len(app.tg.sent) == n + 1  # chỉ nhắc một lần
+    asyncio.run(app.handle_update(cb(data, mid=9)))
+    assert app.store.open_conversation() is None and app.store.conversation(conv["id"])["closed_via"] == "telegram"
+
+
+def test_old_sessions_are_migrated_into_conversations(cfg):
+    from souler.store import Store
+    s = Store(cfg.db_file)
+    s.db.execute("DELETE FROM conversations")
+    for sid, at in (("old", 1000.0), ("cur", 5000.0)):
+        s.add_turn(sid, "owner", f"hỏi {sid}", at)
+        s.add_turn(sid, "souler", "đáp", at + 1)
+    s.db.execute("INSERT INTO chat_summaries VALUES ('old', 'Tóm tắt cũ', 1000, 1001, 1002)")
+    s.db.execute("INSERT INTO chat_summaries VALUES ('gone', 'Chỉ còn tóm tắt', 10, 20, 30)")
+    s.kv_set("chat_session", "cur")
+    s.db.commit()
+    s._migrate_conversations()
+    rows = {r["summary"] or r["session_id"]: r for r in s.db.execute("SELECT * FROM conversations")}
+    assert rows["Tóm tắt cũ"]["status"] == "closed" and rows["Tóm tắt cũ"]["title"] == "hỏi old"
+    assert rows["Chỉ còn tóm tắt"]["status"] == "closed"
+    assert rows["cur"]["status"] == "open" and s.open_conversation()["session_id"] == "cur"
+    assert [r["text"] for r in s.conv_turns(s.open_conversation()["id"])] == ["hỏi cur", "đáp"]
 
 
 def test_summary_catches_memories_missed_during_chat(env):
     app, replies, calls, clock = env
     clock.now = clock.now.replace(hour=15)  # ngoài giờ yên tĩnh
-    app.memory.record("s1", "mình đang học Kotlin", "hay đó")
-    app.store.db.execute("UPDATE chat_turns SET at = at - 3600")
+    c = closed_conv(app, "mình đang học Kotlin", "hay đó")
     replies.append("Chủ kể đang học Kotlin.\n" + MEM.format(t="Đang học Kotlin", k="code"))
     assert asyncio.run(app.memory.summarize_pending()) == 1
-    assert app.store.summaries_since(0)[0]["summary"] == "Chủ kể đang học Kotlin."  # thẻ không lọt vào tóm tắt
+    got = app.store.conversation(c["id"])
+    assert got["summary"] == "Chủ kể đang học Kotlin." and got["title"] == "mình đang học Kotlin"  # không có Tên: dùng câu đầu
     assert [m["text"] for m in app.store.memories()] == ["Đang học Kotlin"]
     assert "💾 Đã nhớ: Đang học Kotlin" in sent(app)[-1]
     assert "Souler đã nhớ" in calls[-1]["prompt"]  # Haiku thấy danh sách đã nhớ để không lặp
@@ -175,8 +237,7 @@ def test_summary_catches_memories_missed_during_chat(env):
 def test_summary_memories_are_silent_in_quiet_hours(env):
     app, replies, _, clock = env
     clock.now = clock.now.replace(hour=23, minute=40)
-    app.memory.record("s1", "mình thích chạy bộ", "tốt quá")
-    app.store.db.execute("UPDATE chat_turns SET at = at - 3600")
+    closed_conv(app, "mình thích chạy bộ", "tốt quá")
     replies.append("Chủ thích chạy bộ.\n" + MEM.format(t="Thích chạy bộ", k="personal"))
     asyncio.run(app.memory.summarize_pending())
     assert [m["text"] for m in app.store.memories()] == ["Thích chạy bộ"] and app.tg.sent == []
@@ -190,13 +251,12 @@ def test_chat_prompt_tells_claude_to_remember_self_descriptions(env):
 
 def test_summary_falls_back_after_repeated_failures(env):
     app, replies, _, _ = env
-    app.memory.record("s1", "câu hỏi đầu tiên về Docker", "trả lời")
-    app.store.db.execute("UPDATE chat_turns SET at = at - 3600")
+    closed_conv(app, "câu hỏi đầu tiên về Docker", "trả lời")
     for _ in range(3):
         replies.append(RunResult(status=ERROR, error="mạng lỗi"))
         asyncio.run(app.memory.summarize_pending())
     rows = app.store.summaries_since(0)
-    assert len(rows) == 1 and "Docker" in rows[0]["summary"]
+    assert len(rows) == 1 and "Docker" in rows[0]["summary"] and "Docker" in rows[0]["title"]
 
 
 # ---------------------------------------------------------------- báo cáo tuần

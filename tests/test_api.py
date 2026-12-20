@@ -119,7 +119,30 @@ def test_chat_from_app_returns_reply_and_does_not_message_telegram(env):
     assert body["messages"][0]["by"].endswith("Sonnet") or "🧠" in body["messages"][0]["by"]
     assert app.tg.sent == []
     assert [(t["role"], t["via"]) for t in hist["turns"]] == [("owner", "app"), ("souler", "app")]
-    assert hist["session_active"] is True
+    assert hist["conversation"]["turns"] == 1 and hist["conversation"]["status"] == "open"
+
+
+def test_new_conversation_from_app_tells_telegram_and_past_can_be_viewed(env):
+    app, replies, calls, _ = env
+    replies.append("Đáp 1")
+
+    async def scenario(api):
+        await request(api, "POST", "/api/chat", {"text": "hỏi 1"})
+        cid = (await request(api, "GET", "/api/chat"))[1]["conversation"]["id"]
+        new = await request(api, "POST", "/api/chat/new")
+        again = await request(api, "POST", "/api/chat/new")
+        hist = (await request(api, "GET", "/api/chat"))[1]
+        past = await request(api, "GET", f"/api/chats/{cid}")
+        missing = await request(api, "GET", "/api/chats/999")
+        return new, again, hist, past, missing
+
+    new, again, hist, past, missing = run_api(app, scenario)
+    assert new[1] == {"started": True} and again[1] == {"started": False}
+    assert len(app.tg.sent) == 1 and "Cuộc trò chuyện mới (bắt đầu trên máy)" in app.tg.sent[0][1]
+    assert hist["conversation"] is None and hist["turns"] == []
+    assert [c["title"] for c in hist["past"]] == ["hỏi 1"] and hist["past"][0]["summarizing"] is True
+    assert past[0] == 200 and [t["text"] for t in past[1]["turns"]] == ["hỏi 1", "Đáp 1"]
+    assert missing[0] == 404
 
 
 def test_app_and_telegram_share_one_conversation(env):
@@ -305,3 +328,59 @@ def test_settings_put_writes_config_keeps_comments_and_applies_live(env):
 def test_set_config_values_appends_missing_keys(cfg):
     set_config_values(cfg, {"keep_awake_on_ac": "false"})
     assert load_config(cfg.data_dir).keep_awake_on_ac is False
+
+
+# ---------------------------------------------------------------- xoá cuộc trò chuyện (hết dấu vết)
+def test_delete_conversation_removes_everything_but_only_its_own_files(env, tmp_path):
+    import os
+    import uuid as _uuid
+    app, replies, calls, _ = env
+    sid_a, sid_other = str(_uuid.uuid4()), str(_uuid.uuid4())
+    proj = tmp_path / "claude-home" / "projects" / "d--Souler"
+    proj.mkdir(parents=True)
+    (proj / f"{sid_a}.jsonl").write_text("x" * 1000, encoding="utf-8")
+    (proj / sid_a).mkdir()
+    (proj / sid_a / "tool.txt").write_text("y" * 10, encoding="utf-8")
+    (proj / f"{sid_other}.jsonl").write_text("phiên khác (ví dụ phiên Claude Code của chủ)", encoding="utf-8")
+    log = app.cfg.logs_dir / "chat.jsonl"
+    log.write_text(f'{{"session_id":"{sid_a}"}}\n{{"session_id":"{sid_other}"}}\n', encoding="utf-8")
+    c = app.store.create_conversation()
+    app.store.update_conversation(c["id"], session_id=sid_a, summary="Tóm tắt A", title="A")
+    app.memory.record(sid_a, "hỏi A", "đáp A", conv_id=c["id"])
+    app.store.close_conversation(c["id"], via="app")
+    c2 = app.store.create_conversation()
+    app.memory.record("s2", "hỏi B", "đáp B", conv_id=c2["id"])
+    app.store.close_conversation(c2["id"], via="app")
+    opened = app.store.create_conversation()
+    app.memory.record("s3", "đang hỏi", "đang đáp", conv_id=opened["id"])
+    assert "Tóm tắt A" in app.memory.chat_prompt()
+
+    async def scenario(api):
+        refuse = await request(api, "DELETE", f"/api/chats/{opened['id']}")
+        one = await request(api, "DELETE", f"/api/chats/{c['id']}")
+        gone = await request(api, "DELETE", f"/api/chats/{c['id']}")
+        rest = await request(api, "DELETE", "/api/chats")
+        return refuse, one, gone, rest
+
+    refuse, one, gone, rest = run_api(app, scenario)
+    assert refuse[0] == 400 and app.store.conversation(opened["id"]) is not None
+    assert one[1]["deleted"] == 1 and one[1]["freed_bytes"] >= 1010
+    assert not (proj / f"{sid_a}.jsonl").exists() and not (proj / sid_a).exists()
+    assert (proj / f"{sid_other}.jsonl").exists()
+    assert sid_a not in log.read_text(encoding="utf-8") and sid_other in log.read_text(encoding="utf-8")
+    assert app.store.conversation(c["id"]) is None and app.store.conv_turns(c["id"]) == []
+    assert "Tóm tắt A" not in app.memory.chat_prompt()
+    assert gone[0] == 404 and rest[1]["deleted"] == 1
+    assert app.store.closed_conversations() == [] and app.store.open_conversation()["id"] == opened["id"]
+    assert os.listdir(proj) == [f"{sid_other}.jsonl"]
+
+
+def test_one_off_claude_calls_do_not_keep_session_files(env):
+    app, replies, calls, _ = env
+    replies.append('<souler-deadline>{"title": "X", "due": "2027-01-01T10:00"}</souler-deadline>')
+
+    async def go():
+        await app.deadlines.command("mai nộp X")
+        await app.timetable.ask_claude("hỏi")
+    asyncio.run(go())
+    assert [c.get("persist_session") for c in calls] == [False, False]

@@ -493,7 +493,8 @@ class TimetableService:
             self.app.deadlines.rules() + "\n" + TIMEPLAN_RULES + system_extra,
             time_limit_s=self.cfg.chat_limit_minutes * 60,
             extra_env={"SOULER_TASK_ID": "timetable", "SOULER_MODE": "chat"},
-            log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None)
+            log_file=self.cfg.logs_dir / "chat.jsonl", model=self.cfg.chat_model or None,
+            persist_session=False)  # gọi một lần, không nối tiếp: khỏi để lại file phiên trên ổ C
         self.app.remember_rate(run)
         return run.result_text or run.error or "", model_label(run.model, self.cfg.chat_model)
 

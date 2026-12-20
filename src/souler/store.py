@@ -130,7 +130,20 @@ CREATE TABLE IF NOT EXISTS chat_turns (
     text TEXT NOT NULL,
     at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS chat_summaries (
+-- Cuộc trò chuyện (chốt 20/12): chỉ một cuộc "open"; chỉ mới khi chủ bấm / gõ /moi.
+CREATE TABLE IF NOT EXISTS conversations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT DEFAULT '',     -- phiên Claude Code đang nối tiếp
+    title TEXT DEFAULT '',          -- Haiku đặt lúc tóm tắt
+    summary TEXT DEFAULT '',
+    status TEXT DEFAULT 'open',     -- open | closed
+    started_at REAL,
+    ended_at REAL,
+    closed_via TEXT DEFAULT '',     -- telegram | app
+    nudged INTEGER DEFAULT 0,       -- đã nhắc "cuộc dài rồi" chưa
+    sum_fails INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS chat_summaries (   -- bản cũ (trước 20/12), chỉ còn để chuyển sang conversations
     session_id TEXT PRIMARY KEY,
     summary TEXT NOT NULL,
     started_at REAL,
@@ -180,7 +193,37 @@ class Store:
         turn_cols = {r["name"] for r in self.db.execute("PRAGMA table_info(chat_turns)")}
         if "via" not in turn_cols:  # giai đoạn 7: tin đến từ Telegram hay app trên máy
             self.db.execute("ALTER TABLE chat_turns ADD COLUMN via TEXT DEFAULT 'telegram'")
+        if "conv_id" not in turn_cols:
+            self.db.execute("ALTER TABLE chat_turns ADD COLUMN conv_id INTEGER DEFAULT 0")
         self.db.commit()
+        self._migrate_conversations()
+
+    def _migrate_conversations(self) -> None:
+        """Một lần: các phiên hỏi đáp cũ thành cuộc trò chuyện. Phiên gần nhất (kv chat_session) là cuộc đang mở."""
+        if self.db.execute("SELECT 1 FROM conversations LIMIT 1").fetchone():
+            return
+        current = self.kv_get("chat_session")
+        sums = {r["session_id"]: r for r in self.db.execute("SELECT * FROM chat_summaries")}
+        sessions = list(self.db.execute(
+            "SELECT session_id, MIN(at) AS a, MAX(at) AS b FROM chat_turns GROUP BY session_id ORDER BY MIN(at)"))
+        with self.db:
+            for s in sessions:
+                sid = s["session_id"]
+                first = self.db.execute("SELECT text FROM chat_turns WHERE session_id=? AND role='owner' "
+                                        "ORDER BY id LIMIT 1", (sid,)).fetchone()
+                summ = sums.pop(sid, None)
+                is_open = sid == current and summ is None
+                cur = self.db.execute(
+                    "INSERT INTO conversations (session_id, title, summary, status, started_at, ended_at) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (sid if is_open else "", (first["text"] if first else "")[:60] if summ else "",
+                     summ["summary"] if summ else "", "open" if is_open else "closed", s["a"],
+                     None if is_open else s["b"]))
+                self.db.execute("UPDATE chat_turns SET conv_id=? WHERE session_id=?", (cur.lastrowid, sid))
+            for sid, r in sums.items():  # tóm tắt còn mà lượt đã bị dọn
+                self.db.execute("INSERT INTO conversations (title, summary, status, started_at, ended_at) "
+                                "VALUES (?,?,'closed',?,?)", (r["summary"][:60], r["summary"], r["started_at"],
+                                                              r["ended_at"]))
 
     def _row(self, r: sqlite3.Row | None) -> Task | None:
         if r is None:
@@ -373,38 +416,73 @@ class Store:
         self.db.execute("UPDATE memories SET status=?, updated_at=? WHERE id=?", (status, time.time(), mid))
         self.db.commit()
 
-    def add_turn(self, session_id: str, role: str, text: str, at: float | None = None, via: str = "telegram") -> None:
-        self.db.execute("INSERT INTO chat_turns (session_id, role, text, at, via) VALUES (?,?,?,?,?)",
-                        (session_id, role, text, at if at is not None else time.time(), via))
+    def add_turn(self, session_id: str, role: str, text: str, at: float | None = None, via: str = "telegram",
+                 conv_id: int = 0) -> None:
+        self.db.execute("INSERT INTO chat_turns (session_id, role, text, at, via, conv_id) VALUES (?,?,?,?,?,?)",
+                        (session_id, role, text, at if at is not None else time.time(), via, conv_id))
         self.db.commit()
 
-    def recent_turns(self, limit: int = 60) -> list[sqlite3.Row]:
-        """Các lượt hỏi đáp mới nhất (cũ trước), cho màn Hỏi đáp của app."""
-        rows = list(self.db.execute("SELECT * FROM chat_turns ORDER BY at DESC, id DESC LIMIT ?", (limit,)))
-        return rows[::-1]
+    def conv_turns(self, conv_id: int) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM chat_turns WHERE conv_id=? ORDER BY at, id", (conv_id,)))
 
-    def turns(self, session_id: str) -> list[sqlite3.Row]:
-        return list(self.db.execute("SELECT * FROM chat_turns WHERE session_id=? ORDER BY id", (session_id,)))
+    def conv_owner_turns(self, conv_id: int) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM chat_turns WHERE conv_id=? AND role='owner'",
+                               (conv_id,)).fetchone()[0]
 
-    def unsummarized_sessions(self, ended_before: float) -> list[sqlite3.Row]:
-        """Các phiên hỏi đáp đã kết thúc (lượt cuối trước `ended_before`) mà chưa có tóm tắt."""
+    # ---------------------------------------------------------------- cuộc trò chuyện
+    def open_conversation(self) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM conversations WHERE status='open' ORDER BY id DESC LIMIT 1").fetchone()
+
+    def create_conversation(self, at: float | None = None) -> sqlite3.Row:
+        cur = self.db.execute("INSERT INTO conversations (status, started_at) VALUES ('open', ?)",
+                              (at if at is not None else time.time(),))
+        self.db.commit()
+        return self.conversation(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def conversation(self, conv_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM conversations WHERE id=?", (conv_id,)).fetchone()
+
+    def update_conversation(self, conv_id: int, **changes) -> None:
+        self.db.execute(f"UPDATE conversations SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
+                        [*changes.values(), conv_id])
+        self.db.commit()
+
+    def close_conversation(self, conv_id: int, via: str, at: float | None = None) -> None:
+        self.update_conversation(conv_id, status="closed", closed_via=via,
+                                 ended_at=at if at is not None else time.time())
+
+    def closed_conversations(self, limit: int = 100) -> list[sqlite3.Row]:
         return list(self.db.execute(
-            "SELECT session_id, MIN(at) AS started_at, MAX(at) AS ended_at FROM chat_turns "
-            "WHERE session_id NOT IN (SELECT session_id FROM chat_summaries) "
-            "GROUP BY session_id HAVING MAX(at) < ? ORDER BY MAX(at)", (ended_before,)))
+            "SELECT c.*, (SELECT COUNT(*) FROM chat_turns t WHERE t.conv_id=c.id AND t.role='owner') AS n "
+            "FROM conversations c WHERE status='closed' ORDER BY ended_at DESC LIMIT ?", (limit,)))
 
-    def add_summary(self, session_id: str, summary: str, started_at: float, ended_at: float) -> None:
-        self.db.execute("INSERT OR REPLACE INTO chat_summaries (session_id, summary, started_at, ended_at, created_at) "
-                        "VALUES (?,?,?,?,?)", (session_id, summary, started_at, ended_at, time.time()))
-        self.db.commit()
+    def unsummarized_conversations(self) -> list[sqlite3.Row]:
+        return list(self.db.execute(
+            "SELECT * FROM conversations WHERE status='closed' AND (summary IS NULL OR summary='') ORDER BY ended_at"))
 
     def summaries_since(self, since: float) -> list[sqlite3.Row]:
-        return list(self.db.execute("SELECT * FROM chat_summaries WHERE ended_at >= ? ORDER BY ended_at", (since,)))
+        """Tóm tắt các cuộc đã kết thúc (cho lời dặn hỏi đáp)."""
+        return list(self.db.execute("SELECT * FROM conversations WHERE status='closed' AND summary != '' "
+                                    "AND ended_at >= ? ORDER BY ended_at", (since,)))
 
-    def prune_chat(self, turns_before: float, summaries_before: float) -> None:
-        self.db.execute("DELETE FROM chat_turns WHERE at < ? AND session_id IN (SELECT session_id FROM chat_summaries)",
-                        (turns_before,))
-        self.db.execute("DELETE FROM chat_summaries WHERE ended_at < ?", (summaries_before,))
+    def conv_session_ids(self, conv_id: int) -> set[str]:
+        """Mọi phiên Claude Code của một cuộc (phiên chính + phiên mới khi nối tiếp lỗi)."""
+        ids = {r[0] for r in self.db.execute("SELECT DISTINCT session_id FROM chat_turns WHERE conv_id=?", (conv_id,))}
+        c = self.conversation(conv_id)
+        if c and c["session_id"]:
+            ids.add(c["session_id"])
+        return {i for i in ids if i}
+
+    def delete_conversation(self, conv_id: int) -> None:
+        self.db.execute("DELETE FROM chat_turns WHERE conv_id=?", (conv_id,))
+        self.db.execute("DELETE FROM conversations WHERE id=?", (conv_id,))
+        self.db.commit()
+
+    def prune_chat(self, before: float) -> None:
+        """Xoá các cuộc đã kết thúc trước `before` (kèm các lượt của chúng)."""
+        self.db.execute("DELETE FROM chat_turns WHERE conv_id IN (SELECT id FROM conversations "
+                        "WHERE status='closed' AND ended_at < ?)", (before,))
+        self.db.execute("DELETE FROM conversations WHERE status='closed' AND ended_at < ?", (before,))
         self.db.commit()
 
     def tasks_since(self, since: float) -> list[Task]:
