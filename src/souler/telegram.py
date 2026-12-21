@@ -10,6 +10,8 @@ import httpx
 log = logging.getLogger("souler.telegram")
 
 MAX_LEN = 4000  # Telegram giới hạn 4096 ký tự mỗi tin
+MAX_DOWNLOAD = 20 * 1024 * 1024  # bot tải về được tối đa 20 MB
+MAX_UPLOAD = 50 * 1024 * 1024    # bot gửi đi được tối đa 50 MB
 
 
 def split_text(text: str, limit: int = MAX_LEN) -> list[str]:
@@ -64,7 +66,7 @@ class Telegram:
         return data["result"]
 
     async def download(self, file_id: str, max_bytes: int) -> bytes:
-        """Tải file chủ gửi (Bot API cho tải tối đa 20 MB)."""
+        """Tải file chủ gửi (Bot API cho tải tối đa 20 MB: MAX_DOWNLOAD)."""
         info = await self.call("getFile", file_id=file_id)
         if int(info.get("file_size") or 0) > max_bytes:
             raise TelegramError("getFile: file quá lớn")
@@ -75,6 +77,19 @@ class Telegram:
         if r.status_code != 200 or len(r.content) > max_bytes:
             raise TelegramError(f"download: {r.status_code}")
         return r.content
+
+    async def send_document(self, chat_id: int, filename: str, data: bytes, caption: str = "") -> None:
+        """Gửi một file (Bot API cho gửi tối đa 50 MB)."""
+        try:
+            r = await self._client.post(
+                self._base + "sendDocument", data={"chat_id": str(chat_id), "caption": caption[:1024]},
+                files={"document": (filename, data, "application/octet-stream")},
+                timeout=httpx.Timeout(300.0, connect=15.0))
+        except httpx.HTTPError as e:
+            raise TelegramError(f"sendDocument: lỗi mạng {type(e).__name__}") from None
+        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        if not body.get("ok"):
+            raise TelegramError(f"sendDocument: {body.get('description') or r.status_code}")
 
     async def get_me(self) -> dict:
         return await self.call("getMe")

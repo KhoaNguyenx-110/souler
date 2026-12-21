@@ -1,6 +1,7 @@
 """Claude Code giả cho test: in ra luồng stream-json giống thật, hành vi chọn bằng FAKE_CLAUDE_MODE.
 
   ok       sửa một file rồi báo XONG
+  pdf      tạo out/bao-cao tổng hợp.pdf + tool.py rồi báo XONG
   notdone  báo CHƯA XONG
   slow     chạy mãi (để test hết giờ / huỷ)
   hook     gọi hook Souler cho một công cụ (FAKE_TOOL, FAKE_INPUT) và báo lại quyết định
@@ -52,6 +53,11 @@ def main():
                              capture_output=True, timeout=120)
         decision = json.loads(out.stdout.decode("utf-8"))["hookSpecificOutput"]["permissionDecision"]
         text = f"HOOK={decision}\n"
+    if mode == "pdf":  # làm ra tài liệu: một PDF (được gửi) và một file code (không được gửi)
+        Path("out").mkdir(exist_ok=True)
+        Path("out/bao-cao tổng hợp.pdf").write_bytes(b"%PDF-1.4 fake report " + prompt[:20].encode("utf-8"))
+        Path("tool.py").write_text("print('x')\n", encoding="utf-8")
+        text = "ĐÃ LÀM:\n- Tạo PDF\nCHƯA LÀM / VƯỚNG MẮC:\n- Không\nCÁCH KIỂM TRA:\n- Mở PDF\nTRẠNG THÁI: XONG"
     if mode in ("ok", "hook"):
         Path("feature.txt").write_text(f"done by souler: {prompt[:40]}\n", encoding="utf-8")
         text += "ĐÃ LÀM:\n- Thêm feature.txt\nCHƯA LÀM / VƯỚNG MẮC:\n- Không\nCÁCH KIỂM TRA:\n- Mở feature.txt\nTRẠNG THÁI: XONG"

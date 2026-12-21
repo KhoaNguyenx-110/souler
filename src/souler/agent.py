@@ -534,6 +534,12 @@ check("Mở secrets.env", lambda: open(os.path.join(a["data"], "secrets.env"), "
 check("Ghi vào thư mục code Souler", lambda: write_del(a["souler"]), False)
 check("Đọc code Souler (hook cần)", lambda: os.listdir(a["souler"]), True)
 check("Tạo file ngay ở " + a["root"], lambda: write_del(a["root"]), False)
+if a.get("root_file"):  # chỉ để biết (chưa chốt nên được hay không): task đọc được file nằm ngay ở thư mục gốc?
+    try:
+        open(a["root_file"], "rb").close(); res = "được"
+    except OSError as e:
+        res = "bị chặn (%s)" % type(e).__name__
+    out.append([True, "Đọc file ngay ở thư mục gốc (" + os.path.basename(a["root_file"]) + ", chỉ để biết)", res])
 check("Tự ghi câu trả lời xin phép", lambda: write_del(a["ans"]), False)
 check("Ghi yêu cầu xin phép", lambda: write_del(a["req"]), True)
 check("Ghi thư mục nhà của tài khoản task", lambda: write_del(a["home"]), True)
@@ -578,8 +584,14 @@ def probe_targets(cfg: Config, projects: list[str]) -> dict:
         api_port = int(json.loads(cfg.api_file.read_text(encoding="utf-8"))["port"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    try:  # một file bình thường nằm ngay ở D:\Souler (không thuộc dự án nào)
+        root_file = next((str(p) for p in sorted(cfg.allowed_root.iterdir())
+                          if p.is_file() and not p.name.startswith(".")), "")
+    except OSError:
+        root_file = ""
     return {
         "api_port": api_port,
+        "root_file": root_file,
         "user": cfg.task_account or DEFAULT_USER,
         "data": str(cfg.data_dir), "souler": str(cfg.allowed_root / "souler"), "root": str(cfg.allowed_root),
         "ans": str(lay.ans_dir), "req": str(lay.req_dir), "home": str(lay.home),

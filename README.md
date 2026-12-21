@@ -26,8 +26,8 @@ Chưa kết nối thì Souler vẫn nhắc qua Telegram.
 
 ## Thời gian biểu
 
-- **Lịch học:** gửi file PDF thời khoá biểu (bản có chữ, có bảng giờ của từng tiết) vào chat với bot.
-  Souler tự lấy chữ trong PDF (Claude không được mở file), nhờ Claude đổi tiết ra giờ, rồi đọc lại cho bạn
+- **Lịch học:** gửi file PDF thời khoá biểu (bản có chữ, có bảng giờ của từng tiết) vào chat với bot, bấm
+  **Thời khoá biểu**. Souler tự lấy chữ trong PDF (Claude không được mở file), nhờ Claude đổi tiết ra giờ, rồi đọc lại cho bạn
   bấm Lưu / Sửa / Bỏ. PDF mới thay toàn bộ lịch học cũ. Xem lại: `/lichhoc`.
 - **Giờ bận khác:** nhắn tự nhiên ("thứ 7 này 14h-17h mình bận", "tối thứ 3 hằng tuần làm thêm 18h-22h")
   hoặc `/ban <nội dung>`. Xoá: `/xoa b<số>`.
@@ -55,6 +55,21 @@ Chưa kết nối thì Souler vẫn nhắc qua Telegram.
 - `/status`, `/projects`, `/cancel`, `/continue <số> [chỉ dẫn]`, `/end <số>`, `/help`.
 
 Souler không bao giờ tự gộp (merge) nhánh vào nhánh chính và không tự push.
+
+## Gửi / nhận file qua Telegram
+
+- **Gửi tư liệu cho task:** gửi file (PDF, Word, Excel, PowerPoint .docx/.xlsx/.pptx, ảnh .png/.jpg; mỗi file
+  ≤ 20 MB, gửi nhiều file một lần được) kèm chú thích `/task <dự án> <việc>`: Souler cất file và giao task luôn.
+  Không chú thích: Souler hỏi **Thời khoá biểu** (chỉ khi là một file PDF) / **Tư liệu cho dự án…** / **Bỏ**;
+  chọn dự án xong, tin chữ tiếp theo (trong 30 phút) thành task của dự án đó; **Để sau** thì file chờ và tự
+  kèm vào `/task <dự án>` lần tới.
+- Bản gốc nằm trong `souler-data\inbox`. File chỉ được chép vào `<dự án>\tu-lieu\` lúc task chạy (sau khi đã
+  sang nhánh `souler/task-<số>`), nên được commit vào nhánh của task, không vào nhánh chính. Thư mục
+  `tu-lieu` mà là liên kết / junction thì Souler không chép và ghi lý do trong báo cáo.
+- **Lấy file kết quả:** báo cáo task có nút 📎 cho từng file PDF / Word / Excel / PowerPoint mới hoặc đã sửa
+  trên nhánh của task (danh sách lấy từ git, tư liệu bạn gửi không tính); bấm để bot gửi file (≤ 50 MB).
+  `/file <số task>` xem và lấy lại sau. Trước khi gửi, Souler so mã băm file trên máy với bản trong commit của
+  nhánh task: khác (đã sửa sau đó, dự án sang nhánh khác...) thì không gửi. Mail báo cáo chỉ ghi tên file.
 
 ## Cài đặt (một lần)
 

@@ -19,6 +19,7 @@ from . import agent, approvals, channel, gitops
 from .claude_runner import CANCELLED, COMPLETED, TIMEOUT, RunResult, run_claude, write_claude_settings
 from .config import Config, is_within
 from .deadlines import DeadlineService, parse_tag
+from .files import RECEIVE_KINDS, FileService
 from .timeplan import WEEKDAYS, fmt_dt, fmt_offset, fmt_until, parse_offset
 from .mailer import send_mail
 from .memory import LONG_DAYS, LONG_TURNS, MemoryService
@@ -32,7 +33,7 @@ from .report import (CHAT_SYSTEM_PROMPT, SOULER_LABEL, TASK_SYSTEM_PROMPT, build
 from .store import (CANCELLED as T_CANCELLED, DL_ACTIVE, DONE, FAILED, FINISHED, QUEUED, RUNNING, STATUS_VI,
                     WAIT_CONTINUE, Store, Task)
 from .telegram import TelegramError, buttons, send_now
-from .timetable import MAX_PDF_BYTES, TIMEPLAN_RULES, TimetableService
+from .timetable import TIMEPLAN_RULES, TimetableService
 
 log = logging.getLogger("souler")
 
@@ -49,6 +50,13 @@ Souler đây. Các lệnh:
 /continue <số task> [chỉ dẫn thêm]   Chạy tiếp thêm một lượt {limit:g} phút
 /end <số task>   Kết thúc task đang chờ tiếp tục
 
+GỬI / NHẬN FILE:
+Gửi file kèm chú thích "/task <dự án> <việc>": file thành tư liệu của task (vào thư mục tu-lieu/ trên nhánh task).
+Gửi file không chú thích: Souler hỏi Thời khoá biểu / Tư liệu cho dự án / Bỏ.
+Nhận: {kinds}, mỗi file ≤ 20 MB.
+Báo cáo task có nút 📎 để gửi file PDF / Word / Excel / PowerPoint mới làm ra về đây.
+/file <số task>   Xem và lấy lại các file đó
+
 Nhắn tin thường (không có dấu /) = hỏi đáp với Souler.
 
 DEADLINE: cứ nhắn tự nhiên, ví dụ "Thứ 6 tuần sau 17h nộp báo cáo X".
@@ -59,7 +67,7 @@ Souler hỏi lại (Lưu / Sửa / Bỏ) rồi ghi vào lịch Google "Souler" v
 Bản tin 24 giờ tới gửi lúc {brief} mỗi sáng.
 
 THỜI GIAN BIỂU:
-Gửi file PDF thời khoá biểu vào đây: Souler đọc rồi hỏi Lưu / Sửa / Bỏ.
+Gửi file PDF thời khoá biểu vào đây, bấm "Thời khoá biểu": Souler đọc rồi hỏi Lưu / Sửa / Bỏ.
 Bận thêm: nhắn tự nhiên ("thứ 7 này 14h-17h mình bận") hoặc /ban <nội dung>
 Việc từ từ: "khi nào rảnh thì dọn phòng" hoặc /viec <nội dung>
 /lich   Lịch hôm nay · /lich mai   Lịch ngày mai · /lich lai [mai]   Xếp lại
@@ -86,6 +94,7 @@ COMMANDS = [
     ("cancel", "Huỷ task đang chạy"),
     ("continue", "Chạy tiếp task: /continue <số> [chỉ dẫn]"),
     ("end", "Kết thúc task: /end <số>"),
+    ("file", "Lấy file kết quả của task: /file <số>"),
     ("deadline", "Thêm deadline: /deadline <nội dung>"),
     ("deadlines", "Danh sách deadline"),
     ("done", "Đánh dấu deadline xong: /done <số>"),
@@ -149,6 +158,7 @@ class Souler:
         self._bg: set[asyncio.Task] = set()
         self.deadlines = DeadlineService(self, clock=clock, calendar=calendar)
         self.timetable = TimetableService(self)
+        self.files = FileService(self)
         self.memory = MemoryService(self)
         self.weekly = WeeklyReport(self)
         self.suggest = SuggestService(self)
@@ -440,25 +450,23 @@ class Souler:
         if not self._is_owner(chat.get("id"), (msg.get("from") or {}).get("id")) or chat.get("type") != "private":
             log.warning("Bỏ qua tin từ người lạ: chat %s", chat.get("id"))
             return
-        doc = msg.get("document")
-        if doc:
-            name = str(doc.get("file_name") or "file")
-            if doc.get("mime_type") == "application/pdf" or name.lower().endswith(".pdf"):
-                self._spawn(self.receive_pdf(str(doc["file_id"]), name))
-            else:
-                await self.notify("Souler hiện chỉ đọc được file PDF thời khoá biểu.")
+        if self.files.receive(msg):  # file / ảnh: thời khoá biểu hoặc tư liệu cho task
             return
         text = (msg.get("text") or "").strip()
         if not text:
             if msg.get("voice") or msg.get("audio"):
                 await self.notify("Souler chưa nghe được tin nhắn thoại (sẽ có ở bản sau). Bạn gõ chữ giúp mình nhé.")
             else:
-                await self.notify("Souler hiện chỉ đọc được tin nhắn chữ.")
+                await self.notify(f"Souler đọc được tin nhắn chữ và nhận file {RECEIVE_KINDS}.")
             return
         await self.route(text)
 
     async def route(self, text: str) -> None:
         if not text.startswith("/"):
+            project = self.files.take_awaiting() if self.files.awaiting else None
+            if project:  # vừa gửi tư liệu cho dự án này: tin chữ này là việc cần làm
+                await self.new_task(project, text)
+                return
             if self.timetable.plan_editing:
                 coro = self.timetable.plan_edit_text(text)
             elif self.timetable.editing:
@@ -474,7 +482,7 @@ class Souler:
         rest = rest.strip()
         if cmd in ("/start", "/help"):
             offsets = ", ".join(fmt_offset(parse_offset(o)) for o in self.cfg.reminder_offsets)
-            await self.notify(HELP.format(root=self.cfg.allowed_root, limit=self.cfg.task_limit_minutes,
+            await self.notify(HELP.format(root=self.cfg.allowed_root, kinds=RECEIVE_KINDS, limit=self.cfg.task_limit_minutes,
                                           wait=self.cfg.approval_wait_minutes, offsets=offsets,
                                           brief=self.cfg.brief_time, plan_time=self.cfg.plan_time,
                                           remind=self.cfg.block_remind_minutes,
@@ -530,6 +538,8 @@ class Souler:
             await self.continue_task(num, extra.strip())
         elif cmd == "/end":
             await self.end_task(rest)
+        elif cmd == "/file":
+            await self.files.list_command(rest)
         else:
             await self.notify("Lệnh không rõ. Gửi /help để xem các lệnh.")
 
@@ -548,19 +558,6 @@ class Souler:
             await self.timetable.busy_delete(n)
         else:
             await self.notify("Giờ bận chỉ xoá được (/xoa b<số>); cần đổi thì xoá rồi nhắn giờ bận mới.")
-
-    async def receive_pdf(self, file_id: str, name: str) -> None:
-        await self.notify(f"📄 Đang đọc \"{name}\"…")
-        try:
-            data = await self.tg.download(file_id, MAX_PDF_BYTES)
-        except TelegramError as e:
-            await self.notify(f"Không tải được file: {e}")
-            return
-        inbox = self.cfg.data_dir / "inbox"
-        inbox.mkdir(parents=True, exist_ok=True)
-        safe = re.sub(r"[^\w.\-]+", "_", name)[-80:]
-        (inbox / f"{int(time.time())}-{safe}").write_bytes(data)  # giữ bản gốc trong thư mục dữ liệu (bị chặn)
-        await self.timetable.import_pdf(data, name)
 
     def remember_rate(self, run: RunResult) -> None:
         if run.rate_limit:
@@ -668,6 +665,9 @@ class Souler:
         self.store.update(task, branch=f"souler/task-{task.id}")
         ahead = self.queue.qsize() + (1 if self.current else 0)
         note = f" Đang có {ahead} task trước, sẽ làm khi tới lượt." if ahead else ""
+        mats = self.store.attach_pending(project, task.id)
+        if mats:
+            note += f"\nKèm {len(mats)} tư liệu: " + ", ".join(m["name"] for m in mats) + "."
         await self.notify(f"Đã nhận task #{task.id} cho dự án {project}.{note}")
         await self.queue.put(Job(task.id, resume=False))
         return task
@@ -762,6 +762,12 @@ class Souler:
             await self.memory.on_callback(action, arg, chat_id, msg_id, msg_text)
         elif kind == "cv" and rest == "new":
             await self.start_new_conversation()
+        elif kind == "fm":
+            action, _, arg = rest.partition(":")
+            await self.files.on_callback(action, arg, chat_id, msg_id, msg_text)
+        elif kind == "fs":
+            tid, _, key = rest.partition(":")
+            self._spawn(self.files.send(tid, key))
         elif kind == "ct":
             await self.continue_task(rest)
         elif kind == "end":
@@ -850,6 +856,10 @@ class Souler:
                 await asyncio.to_thread(gitops.checkout_new_branch, repo, task.branch)
                 git_note = f"Souler đã chuyển dự án từ nhánh {cur} sang {task.branch} để làm tiếp."
 
+        mats, mat_err = await self.files.copy_materials(task, path)
+        if mat_err:
+            git_note = (git_note + f" Tư liệu: {mat_err}.").strip()
+
         run_no = task.runs + 1
         self.store.update(task, status=RUNNING, runs=run_no)
         self.current, self.current_started = task, time.time()
@@ -865,8 +875,10 @@ class Souler:
                 prompt += f"\n\nChỉ dẫn thêm của chủ: {job.extra}"
         else:
             prompt = task.prompt
-        system = TASK_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir, branch=task.branch,
-                                           limit=f"{self.cfg.task_limit_minutes:g}") + self.memory.task_prompt()
+        prompt += self.files.materials_note(mats)
+        system = TASK_SYSTEM_PROMPT.format(data_dir=self.cfg.data_dir, root=self.cfg.allowed_root,
+                                           branch=task.branch, limit=f"{self.cfg.task_limit_minutes:g}")
+        system += self.memory.task_prompt()
         log_file = self.cfg.logs_dir / f"task-{task.id}-run-{run_no}.jsonl"
         agent_kw = {"as_agent": True} if self.as_agent else {}
         with keep_awake(self.keeper):
@@ -892,6 +904,16 @@ class Souler:
                           tokens=task.tokens + run.usage.total_tokens,
                           cost_usd=task.cost_usd + run.usage.cost_usd)
         rep = build_report(task, run, commit, diff, limit_min=self.cfg.task_limit_minutes, git_note=git_note)
+        try:
+            send_files = await self.files.sendable(task)
+        except gitops.GitError as e:
+            log.warning("Task #%s: không liệt kê được file để gửi: %s", task.id, e)
+            send_files = []
+        file_lines, file_rows = self.files.report_lines(task, send_files)
+        if file_lines:
+            rep.short += "\n\n" + "\n".join(file_lines)
+            rep.full += ("\n\nFILE LẤY ĐƯỢC QUA TELEGRAM (bấm nút trong tin báo cáo hoặc gửi /file "
+                         f"{task.id})\n" + "\n".join(file_lines[1:]))
         if run.status == CANCELLED:
             status = T_CANCELLED
         elif rep.finished:
@@ -900,7 +922,10 @@ class Souler:
             status = WAIT_CONTINUE
         self.store.update(task, status=status, last_report=rep.full)
 
-        markup = None if rep.finished else buttons([("Tiếp tục", f"ct:{task.id}"), ("Kết thúc", f"end:{task.id}")])
+        rows = list(file_rows)
+        if not rep.finished:
+            rows.append([("Tiếp tục", f"ct:{task.id}"), ("Kết thúc", f"end:{task.id}")])
+        markup = buttons(*rows) if rows else None
         await self.notify(rep.short, markup, by=model_label(run.model, self.cfg.model))
         await self.send_mail_report(f"[Souler] {rep.headline}", rep.full)
 

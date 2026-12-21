@@ -79,6 +79,12 @@ def doc(name="tkb.pdf"):
                                                      "mime_type": "application/pdf"}}}
 
 
+def send_tkb(app, name="tkb.pdf"):
+    """Gửi PDF không chú thích rồi bấm "Thời khoá biểu" (chốt 21/12: Souler hỏi trước)."""
+    run(app, doc(name))
+    press(app, "Thời khoá biểu")
+
+
 # ---------------------------------------------------------------------- đọc khối của Claude
 def test_parse_timetable_validates_rows():
     bad = CLASSES + [{"title": "Sai giờ", "weekday": 3, "start": "10:00", "end": "09:00"},
@@ -105,8 +111,9 @@ def test_parse_busy_and_todo():
 def test_pdf_import_flow(env):
     app, replies, prompts, clock = env
     replies.append(tt_tag())
-    run(app, doc())
-    assert "Đang đọc" in app.tg.sent[0][1]
+    send_tkb(app)
+    assert "Đây là gì?" in app.tg.sent[0][1]
+    assert any("Đang đọc" in t for _, t, _ in app.tg.sent)
     text = last(app)
     assert "Thứ Hai:" in text and "09:30–12:00 QLDA · HA08PM02 · 11/01/2027 → 29/03/2027" in text
     assert "Tổng 5 buổi học" in text and "🧠 Sonnet 5.5" in text
@@ -118,7 +125,7 @@ def test_pdf_import_flow(env):
     assert "Thứ Ba:" in last(app) and "CSDL" in last(app)
     # PDF mới thay toàn bộ lịch cũ
     replies.append(tt_tag(CLASSES[:2]))
-    run(app, doc("moi.pdf"))
+    send_tkb(app, "moi.pdf")
     assert "THAY 5 buổi học cũ" in last(app)
     press(app, "Lưu")
     assert len(app.store.busy_rows("class")) == 2
@@ -127,22 +134,22 @@ def test_pdf_import_flow(env):
 def test_pdf_missing_period_times(env):
     app, replies, _, _ = env
     replies.append(tt_tag([], missing="File không có bảng giờ của từng tiết."))
-    run(app, doc())
+    send_tkb(app)
     assert "không có bảng giờ" in last(app)
 
 
-def test_non_pdf_document_rejected(env):
+def test_unsupported_document_rejected(env):
     app, _, _, _ = env
-    d = doc("anh.png")
-    d["message"]["document"]["mime_type"] = "image/png"
+    d = doc("bai.zip")
+    d["message"]["document"]["mime_type"] = "application/zip"
     run(app, d)
-    assert "chỉ đọc được file PDF" in last(app)
+    assert "chỉ nhận PDF, Word" in last(app)
 
 
 def test_timetable_edit_roundtrip(env):
     app, replies, prompts, _ = env
     replies.append(tt_tag(CLASSES[:1]))
-    run(app, doc())
+    send_tkb(app)
     press(app, "Sửa")
     fixed = dict(CLASSES[0], end="09:30")
     replies.append(tt_tag([fixed]))

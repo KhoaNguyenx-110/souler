@@ -143,6 +143,20 @@ CREATE TABLE IF NOT EXISTS conversations (
     nudged INTEGER DEFAULT 0,       -- đã nhắc "cuộc dài rồi" chưa
     sum_fails INTEGER DEFAULT 0
 );
+-- Tư liệu chủ gửi qua Telegram cho task (chốt 21/12). Bản gốc nằm trong souler-data/inbox; chỉ được chép vào
+-- <dự án>/tu-lieu/ lúc task chạy, sau khi đã sang nhánh của task.
+CREATE TABLE IF NOT EXISTS materials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch TEXT NOT NULL,            -- các file gửi cùng lúc (một album) chung một mã
+    name TEXT NOT NULL,             -- tên file đã làm sạch
+    inbox_path TEXT NOT NULL,
+    size INTEGER DEFAULT 0,
+    project TEXT DEFAULT '',
+    task_id INTEGER DEFAULT 0,
+    rel_path TEXT DEFAULT '',       -- đường dẫn trong dự án sau khi chép (tu-lieu/...)
+    status TEXT DEFAULT 'new',      -- new | pending (chờ /task) | attached | copied | timetable | dropped
+    created_at REAL
+);
 CREATE TABLE IF NOT EXISTS chat_summaries (   -- bản cũ (trước 20/12), chỉ còn để chuyển sang conversations
     session_id TEXT PRIMARY KEY,
     summary TEXT NOT NULL,
@@ -251,6 +265,36 @@ class Store:
                         [getattr(task, c) for c in cols] + [task.id])
         self.db.commit()
         return task
+
+    # ---------------------------------------------------------------- tư liệu gửi qua Telegram
+    def add_material(self, batch: str, name: str, inbox_path: str, size: int) -> int:
+        cur = self.db.execute("INSERT INTO materials (batch, name, inbox_path, size, created_at) VALUES (?,?,?,?,?)",
+                              (batch, name, inbox_path, size, time.time()))
+        self.db.commit()
+        return cur.lastrowid  # type: ignore[return-value]
+
+    def materials(self, *, batch: str | None = None, project: str | None = None, task_id: int | None = None,
+                  status: str | None = None) -> list[sqlite3.Row]:
+        conds, args = [], []
+        for col, val in (("batch", batch), ("project", project), ("task_id", task_id), ("status", status)):
+            if val is not None:
+                conds.append(f"{col}=?")
+                args.append(val)
+        where = " WHERE " + " AND ".join(conds) if conds else ""
+        return list(self.db.execute(f"SELECT * FROM materials{where} ORDER BY id", args))
+
+    def update_material(self, mid: int, **changes) -> None:
+        cols = ", ".join(f"{k}=?" for k in changes)
+        self.db.execute(f"UPDATE materials SET {cols} WHERE id=?", [*changes.values(), mid])
+        self.db.commit()
+
+    def attach_pending(self, project: str, task_id: int) -> list[sqlite3.Row]:
+        """Gắn mọi tư liệu đang chờ của dự án vào task mới."""
+        rows = self.materials(project=project, status="pending")
+        for r in rows:
+            self.db.execute("UPDATE materials SET task_id=?, status='attached' WHERE id=?", (task_id, r["id"]))
+        self.db.commit()
+        return rows
 
     def by_status(self, *statuses: str) -> list[Task]:
         q = f"SELECT * FROM tasks WHERE status IN ({','.join('?' * len(statuses))}) ORDER BY id"
