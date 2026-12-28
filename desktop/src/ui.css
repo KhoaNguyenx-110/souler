@@ -1620,3 +1620,107 @@ input[type='number']::-webkit-inner-spin-button {
   font-size: 11px;
   color: var(--text-3);
 }
+
+/* ------------------------------------------------------------------ Lệnh */
+.cmd-search {
+  width: 240px;
+}
+.cmd-legend {
+  list-style: none;
+  margin: -8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 28px;
+}
+.cmd-legend li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.cmd-groups {
+  columns: 2 520px;
+  column-gap: 24px;
+}
+.cmd-group {
+  break-inside: avoid;
+  margin-bottom: 24px;
+  padding-bottom: 6px;
+}
+.cmd-group-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 22px 12px;
+}
+.cmd-group-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+.cmd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.cmd-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 13px 22px;
+  border-top: 1px solid var(--inner);
+}
+.cmd-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.cmd-syntax {
+  color: var(--text-strong);
+  font-weight: 500;
+}
+.cmd-syntax.mono {
+  font-size: 13.5px;
+}
+.cmd-syntax.natural {
+  font-style: italic;
+  color: var(--text-soft);
+}
+.cmd-side {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 1px;
+}
+.av {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.av.yes {
+  background: var(--inner);
+  color: var(--text-soft);
+}
+.av.yes::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+.av.part {
+  border: 1px solid var(--line-3);
+  color: var(--text-2);
+}
+.av.no {
+  border: 1px dashed var(--line-3);
+  color: var(--text-4);
+}

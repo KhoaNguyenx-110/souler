@@ -3,13 +3,14 @@ import { useRef, useState } from 'react';
 import type { Status } from '../api';
 import { Icon, StatusGlyph, type IconName } from './Icon';
 
-export type PageKey = 'today' | 'week' | 'deadline' | 'chat' | 'settings';
+export type PageKey = 'today' | 'week' | 'deadline' | 'chat' | 'commands' | 'settings';
 
 const NAV: { key: PageKey; label: string; icon: IconName }[] = [
   { key: 'today', label: 'Hôm nay', icon: 'today' },
   { key: 'week', label: 'Lịch tuần', icon: 'week' },
   { key: 'deadline', label: 'Deadline', icon: 'deadline' },
   { key: 'chat', label: 'Hỏi đáp', icon: 'chat' },
+  { key: 'commands', label: 'Lệnh', icon: 'commands' },
   { key: 'settings', label: 'Cài đặt', icon: 'settings' },
 ];
 

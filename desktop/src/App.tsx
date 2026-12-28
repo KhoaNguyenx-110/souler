@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { api, type Status } from './api';
 import { Dock, type PageKey } from './components/Dock';
 import { ChatPage } from './pages/Chat';
+import { CommandsPage } from './pages/Commands';
 import { DeadlinesPage } from './pages/Deadlines';
 import { SettingsPage } from './pages/Settings';
 import { TodayPage } from './pages/Today';
@@ -10,7 +11,7 @@ import { WeekPage } from './pages/Week';
 import { ReplyHost, useDataVersion, useShowReply } from './replies';
 import { remember, useLoad } from './util';
 
-const PAGES: PageKey[] = ['today', 'week', 'deadline', 'chat', 'settings'];
+const PAGES: PageKey[] = ['today', 'week', 'deadline', 'chat', 'commands', 'settings'];
 
 function initialPage(): PageKey {
   const p = remember('souler.page') as PageKey | null;
@@ -46,6 +47,7 @@ function Shell() {
     week: <WeekPage />,
     deadline: <DeadlinesPage />,
     chat: <ChatPage />,
+    commands: <CommandsPage onNavigate={go} />,
     settings: <SettingsPage />,
   }[page];
 

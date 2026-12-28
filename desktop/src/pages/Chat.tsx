@@ -7,7 +7,8 @@ import { Icon } from '../components/Icon';
 import { byline, SoulerReplies } from '../components/Reply';
 import { RichText } from '../components/RichText';
 import { useDataChanged, useDataVersion } from '../replies';
-import { hhmm, isoDate, useLoad } from '../util';
+import { hhmm, isoDate, remember, useLoad } from '../util';
+import { CHAT_DRAFT_KEY } from './Commands';
 import { PageState } from './PageState';
 
 type Rich = { key: number; messages: SoulerMessage[] };
@@ -33,6 +34,13 @@ function dayText(iso: string, todayIso: string): string {
   return isoDate(iso) === todayIso ? 'Hôm nay' : ddmm(iso);
 }
 
+/** Chữ trang Lệnh điền sẵn (bấm "Dùng"): lấy một lần rồi xoá. */
+function takeDraft(): string {
+  const v = remember(CHAT_DRAFT_KEY) ?? '';
+  if (v) remember(CHAT_DRAFT_KEY, '');
+  return v;
+}
+
 export function ChatPage() {
   const version = useDataVersion();
   const changed = useDataChanged();
@@ -43,7 +51,8 @@ export function ChatPage() {
   const [rich, setRich] = useState<Record<number, Rich>>({});
   const [orphans, setOrphans] = useState<(Rich & { text: string })[]>([]);
   const [pending, setPending] = useState<string | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(takeDraft);
+  const hadDraft = useRef(text !== '');
   const [error, setError] = useState('');
   const [confirmNew, setConfirmNew] = useState(false);
   const [del, setDel] = useState<{ id: number | null; title: string } | null>(null); // id null = tất cả cuộc cũ
@@ -257,6 +266,7 @@ export function ChatPage() {
             <form className="composer" onSubmit={send}>
               <label htmlFor="msg" className="sr-only">Tin nhắn cho Souler</label>
               <textarea id="msg" rows={2} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+                autoFocus={hadDraft.current} onFocus={(e) => { const n = e.target.value.length; e.target.setSelectionRange(n, n); }}
                 placeholder="Hỏi gì cũng được, hoặc nhắn deadline, giờ bận, việc từ từ…" />
               <button type="submit" className="btn primary send" aria-label="Gửi" disabled={!text.trim() || !!pending}>
                 <Icon name="send" size={18} stroke={2.2} />

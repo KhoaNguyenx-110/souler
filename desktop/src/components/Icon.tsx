@@ -4,6 +4,7 @@ const PATHS = {
   week: 'M4 6h16v14H4zM4 10h16M9 3v4M15 3v4',
   deadline: 'M5 21V4M5 4h12l-2.5 4 2.5 4H5',
   chat: 'M4 5h16v11H9l-5 4z',
+  commands: 'M4 5h16v14H4zM8 10l2.5 2L8 14M13 14h3',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   check: 'M5 12.5l4.5 4.5L19 7.5',
   edit: 'M4 20h4L19 9l-4-4L4 16z',
