@@ -103,6 +103,8 @@ class WeeklyReport:
         todo_done = [t for t in self.store.todos("done") if (t["updated_at"] or 0) >= ts]
         if todo_done:
             lines.append(f"🧹 Việc từ từ xong: {', '.join(t['title'] for t in todo_done[:5])}.")
+        if rm_line := self.app.roadmap.weekly_line(since):
+            lines.append(rm_line)
 
         # Tuần tới
         nxt = [d for d in self.store.deadlines(DL_ACTIVE) if now < d.due_dt <= ahead]

@@ -2,7 +2,8 @@
 
 Nhận: chủ gửi PDF / Word / Excel / PowerPoint / ảnh làm tư liệu cho task.
   - Chú thích "/task <dự án> <việc>" → cất làm tư liệu của dự án và giao task luôn.
-  - Không chú thích → hỏi bằng nút: Thời khoá biểu (chỉ một file PDF) / Tư liệu cho dự án… / Bỏ.
+  - Không chú thích → hỏi bằng nút: Thời khoá biểu (chỉ một file PDF) / Lộ trình học (một file PDF / Word) /
+    Tư liệu cho dự án… / Bỏ. Chú thích kiểu "xếp giờ học cho tôi" (một file PDF / Word) → đọc lộ trình luôn.
     Chọn dự án xong, tin chữ tiếp theo thành task của dự án đó; "Để sau" thì file chờ /task lần tới.
   Bản gốc nằm trong souler-data\\inbox (tài khoản task không đọc được). File chỉ được chép vào <dự án>\\tu-lieu\\
   lúc task chạy, sau khi Souler đã chuyển dự án sang nhánh của task, nên được commit đúng vào nhánh đó.
@@ -28,6 +29,7 @@ from typing import TYPE_CHECKING
 
 from . import gitops
 from .config import is_within
+from .roadmap import CAPTION_RE, ROADMAP_EXT, fold
 from .telegram import MAX_DOWNLOAD, MAX_UPLOAD, TelegramError, buttons
 
 if TYPE_CHECKING:
@@ -191,6 +193,8 @@ class FileService:
         head = "\n".join(notes) + "\n\n" if notes else ""
         if caption.lower().split(" ", 1)[0].split("@", 1)[0] == "/task":
             await self.from_caption(batch, caption, head)
+        elif caption and CAPTION_RE.search(fold(caption)) and self._roadmap_file(batch):
+            await self.start_roadmap(batch, caption, head)
         else:
             await self.ask_kind(batch, head)
 
@@ -214,13 +218,36 @@ class FileService:
         await self.app.notify(head + f"📥 Đã nhận {len(rows)} file cho dự án {name}: {self._names(rows)}.")
         await self.app.new_task(name, prompt.strip())
 
+    def _roadmap_file(self, batch: str):
+        rows = [r for r in self.store.materials(batch=batch) if r["status"] == "new"]
+        if len(rows) == 1 and rows[0]["name"].lower().endswith(ROADMAP_EXT):
+            return rows[0]
+        return None
+
+    async def start_roadmap(self, batch: str, note: str = "", head: str = "") -> bool:
+        from .roadmap import MAX_FILE_BYTES
+        r = self._roadmap_file(batch)
+        if r is None:
+            return False
+        if r["size"] > MAX_FILE_BYTES:
+            await self.app.notify(head + "File lộ trình phải ≤ 10 MB.")
+            return True
+        self.store.update_material(r["id"], status="roadmap")
+        await self.app.notify(head + f"📘 Đang đọc lộ trình \"{r['name']}\"…")
+        data = await asyncio.to_thread(Path(r["inbox_path"]).read_bytes)
+        self.app._spawn(self.app.roadmap.import_file(data, r["name"], note))
+        return True
+
     async def ask_kind(self, batch: str, head: str = "") -> None:
         rows = self.store.materials(batch=batch)
         row = [("Tư liệu cho dự án…", f"fm:mat:{batch}"), ("Bỏ", f"fm:drop:{batch}")]
+        first = []
         if len(rows) == 1 and rows[0]["name"].lower().endswith(".pdf"):
-            row.insert(0, ("Thời khoá biểu", f"fm:tt:{batch}"))
+            first.append(("Thời khoá biểu", f"fm:tt:{batch}"))
+        if len(rows) == 1 and rows[0]["name"].lower().endswith(ROADMAP_EXT):
+            first.append(("Lộ trình học", f"fm:rm:{batch}"))
         what = f"file {self._names(rows)}" if len(rows) == 1 else f"{len(rows)} file: {self._names(rows)}"
-        await self.app.notify(head + f"📥 Đã nhận {what}. Đây là gì?", buttons(row))
+        await self.app.notify(head + f"📥 Đã nhận {what}. Đây là gì?", buttons(first, row) if first else buttons(row))
 
     async def ask_job(self, batch: str, project: str, head: str = "") -> None:
         rows = self.store.materials(batch=batch)
@@ -273,6 +300,9 @@ class FileService:
             await self.app.notify(f"📄 Đang đọc \"{r['name']}\"…")
             data = await asyncio.to_thread(Path(r["inbox_path"]).read_bytes)
             self.app._spawn(self.app.timetable.import_pdf(data, r["name"]))
+        elif action == "rm" and len(fresh) == 1:
+            await self._mark(chat_id, msg_id, msg_text, "Lộ trình học")
+            await self.start_roadmap(batch)
         elif action == "mat":
             projects = self.app.list_projects()
             if not projects:

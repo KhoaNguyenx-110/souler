@@ -563,7 +563,13 @@
   border-color: var(--line-3);
   color: #c9ced3;
 }
+.ev.study {
+  background: var(--inner-hi);
+  border-left: 3px solid var(--text-4);
+  color: var(--text-soft);
+}
 .ev.todo .ev-range,
+.ev.study .ev-range,
 .ev.busy .ev-range {
   color: var(--text-3);
 }
@@ -696,6 +702,10 @@
 }
 .sw.todo {
   border: 1px solid var(--line-3);
+}
+.sw.study {
+  background: var(--inner-hi);
+  border-left: 3px solid var(--text-4);
 }
 .sw.projected {
   border: 1px dashed #5a6068;

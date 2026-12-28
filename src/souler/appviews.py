@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from . import agent
 from .deadlines import TAG_RE as DEADLINE_TAG_RE
 from .memory import LONG_DAYS, LONG_TURNS, MEM_TAG_RE, short_title
-from .planner import CLASS, DEADLINE, PlanResult, free_spans, plan
+from .planner import CLASS, DEADLINE, STUDY, PlanResult, free_spans, plan
 from .report import _pct, model_name
 from .store import DL_ACTIVE, DL_DONE, STATUS_VI
 from .timeplan import WEEKDAYS, fmt_dt, fmt_minutes, fmt_offset, fmt_until, parse_offset
@@ -60,7 +60,7 @@ class AppViews:
         if first > until:
             return PlanResult(), no_effort
         res = plan(now, items, self.tt.busy_rules(), self.tt.settings(), fixed=self.tt.fixed_spans(now),
-                   todo_until=until, start_day=first)
+                   todo_until=until, start_day=first, study=self.app.roadmap.study_plan(now))
         return res, no_effort
 
     def _approved(self, day: date) -> bool:
@@ -96,7 +96,8 @@ class AppViews:
         due_text = ""
         if kind == DEADLINE and (dl := self.store.get_deadline(item_id)):
             due_text = fmt_dt(dl.due_dt)
-        return {"type": "work" if kind == DEADLINE else "todo", "id": block_id, "item_kind": kind,
+        kind_type = {DEADLINE: "work", STUDY: "study"}.get(kind, "todo")
+        return {"type": kind_type, "id": block_id, "item_kind": kind,
                 "item_id": item_id, "title": title, "start": _iso(s), "end": _iso(e), "status": status,
                 "due_text": due_text}
 
@@ -182,7 +183,7 @@ class AppViews:
                      "progress": 0}
         dls = [self.deadline_info(d, now) for d in self.store.deadlines(DL_ACTIVE)]
         dls.sort(key=lambda x: x["due"])
-        work = [x for x in items if x["type"] in ("work", "todo")]
+        work = [x for x in items if x["type"] in ("work", "todo", "study")]
         return {
             "now": _iso(now), "date": day.isoformat(), "date_label": _day_label(day, day).split(" · ", 1)[-1],
             "items": items, "focus": focus, "next": nxt if current else (upcoming[1] if len(upcoming) > 1 else None),
@@ -224,7 +225,7 @@ class AppViews:
             day = monday + timedelta(days=n)
             items = self.day_items(day, now, res)
             for x in items:
-                if x["type"] in ("work", "todo") and x["status"] in ("approved", "done"):
+                if x["type"] in ("work", "todo", "study") and x["status"] in ("approved", "done"):
                     sched += x["minutes"]
                 elif x["status"] == "projected":
                     proj += x["minutes"]

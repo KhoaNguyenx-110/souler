@@ -65,9 +65,9 @@ export type SoulerMessage = {
 export type Messages = { messages: SoulerMessage[] };
 
 export type DayItem = {
-  type: 'class' | 'busy' | 'work' | 'todo';
+  type: 'class' | 'busy' | 'work' | 'todo' | 'study';
   id: number | null;
-  item_kind?: 'deadline' | 'todo';
+  item_kind?: 'deadline' | 'todo' | 'study';
   item_id?: number;
   title: string;
   room?: string;

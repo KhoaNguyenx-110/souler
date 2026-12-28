@@ -6,6 +6,9 @@ Nguyên tắc (chủ đã chốt):
 - Mỗi khung tối đa 90 phút, nghỉ ít nhất 15 phút giữa hai khung, tối đa 4 giờ mỗi ngày.
   Ngày sát hạn được vượt 4 giờ nếu không thì trễ hạn (có cảnh báo).
 - Việc từ từ (không có hạn): tối đa một khung 60 phút mỗi ngày, sau khi đã xếp deadline.
+- Lộ trình học (chốt 23/12/2026): xếp TRƯỚC deadline, mỗi ngày học (theo lộ trình) đúng số buổi kế tiếp,
+  ưu tiên khung giờ ưa thích, rồi giờ trống gần khung đó nhất. Buổi > 90 phút chia nhiều khung; không vừa thì
+  chia nhỏ thêm (mỗi khung ≥ 30 phút); vẫn không vừa thì buổi đó lùi sang ngày học sau (cả lộ trình lùi theo).
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 CLASS, WEEKLY, ONCE = "class", "weekly", "once"
-DEADLINE, TODO = "deadline", "todo"
+DEADLINE, TODO, STUDY = "deadline", "todo", "study"
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,26 @@ class WorkItem:
 
 
 @dataclass
+class StudySession:
+    id: int
+    title: str
+    minutes: int
+
+
+@dataclass
+class StudyPlan:
+    sessions: list[StudySession]                 # các buổi chưa học và chưa có khung, theo thứ tự lộ trình
+    weekdays: frozenset[int] = frozenset(range(7))
+    start: date | None = None
+    per_day: int = 1
+    window: tuple[time, time] | None = None       # khung giờ ưa thích
+    used: dict[date, int] = field(default_factory=dict)  # số buổi đã có khung (duyệt / xong / lỡ) mỗi ngày
+
+    def studies_on(self, day: date) -> bool:
+        return day.weekday() in self.weekdays and (self.start is None or day >= self.start)
+
+
+@dataclass
 class PlannedBlock:
     kind: str
     item_id: int
@@ -96,6 +119,7 @@ class PlanResult:
     blocks: list[PlannedBlock] = field(default_factory=list)
     over_days: dict[date, int] = field(default_factory=dict)       # ngày vượt 4 giờ -> tổng phút
     short: dict[tuple[str, int], int] = field(default_factory=dict)  # việc không kịp hạn -> phút còn thiếu
+    study_skipped: dict[date, str] = field(default_factory=dict)   # ngày học không đủ chỗ -> buổi bị lùi
 
     def on(self, day: date) -> list[PlannedBlock]:
         return sorted((b for b in self.blocks if b.start.date() == day), key=lambda b: b.start)
@@ -193,13 +217,83 @@ def _fill(spans: list[Span], items: list[WorkItem], cap_left: int | None, st: Pl
     return cap_left
 
 
+def _chunks(total: int, n: int) -> list[int]:
+    """Chia `total` phút thành n khung gần bằng nhau (tròn 5 phút, khung cuối nhận phần dư)."""
+    if n <= 1:
+        return [total]
+    base = -(-total // n)
+    base += (-base) % 5
+    out, left = [], total
+    while left > 0:
+        out.append(min(base, left))
+        left -= out[-1]
+    return out
+
+
+def _candidates(spans: list[Span], window: Span | None) -> list[tuple[Span, bool]]:
+    """Chỗ trống theo thứ tự ưu tiên: trong khung ưa thích trước, rồi gần khung nhất.
+    (span, sát_cuối): True = nên đặt sát cuối chỗ trống (chỗ trống nằm trước khung ưa thích)."""
+    if window is None:
+        return [(s, False) for s in spans]
+    inside, outside = [], []
+    for s in spans:
+        a, b = max(s.start, window.start), min(s.end, window.end)
+        if a < b:
+            inside.append((Span(a, b), False))
+        if s.start < window.start:
+            part = Span(s.start, min(s.end, window.start))
+            outside.append(((window.start - part.end).total_seconds(), part, True))
+        if s.end > window.end:
+            part = Span(max(s.start, window.end), s.end)
+            outside.append(((part.start - window.end).total_seconds(), part, False))
+    outside.sort(key=lambda x: x[0])
+    return inside + [(p, late) for _, p, late in outside]
+
+
+def _place_session(day: date, tz: ZoneInfo, rules: list[BusyRule], st: PlanSettings, taken: list[Span],
+                   not_before: datetime | None, sess: StudySession, window: tuple[time, time] | None,
+                   ) -> list[PlannedBlock] | None:
+    """Đặt trọn một buổi học vào ngày `day` (có thể nhiều khung). Không vừa thì trả về None."""
+    win = None
+    if window:
+        ws = datetime.combine(day, window[0], tzinfo=tz)
+        we = datetime.combine(day + timedelta(days=1) if window[1] <= window[0] else day, window[1], tzinfo=tz)
+        win = Span(ws, we)
+    n = -(-sess.minutes // st.block_max)
+    while n == 1 or sess.minutes / n >= st.block_min:
+        placed: list[Span] = []
+        for size in _chunks(sess.minutes, n):
+            free = free_spans(day, tz, rules, st, taken + placed, not_before)
+            spot = None
+            for span, late in _candidates(free, win):
+                if late:
+                    start = span.end - timedelta(minutes=size)
+                    start -= timedelta(minutes=start.minute % 5, seconds=start.second, microseconds=start.microsecond)
+                else:
+                    start = _round_up(span.start)
+                if start >= span.start and start + timedelta(minutes=size) <= span.end:
+                    spot = Span(start, start + timedelta(minutes=size))
+                    break
+            if spot is None:
+                break
+            placed.append(spot)
+        else:
+            placed.sort(key=lambda x: x.start)
+            k = len(placed)
+            return [PlannedBlock(STUDY, sess.id, sess.title + (f" (phần {i}/{k})" if k > 1 else ""), p.start, p.end)
+                    for i, p in enumerate(placed, 1)]
+        n += 1
+    return None
+
+
 def plan(now: datetime, items: list[WorkItem], rules: list[BusyRule], st: PlanSettings,
          fixed: list[Span] | None = None, todo_until: date | None = None,
-         start_day: date | None = None) -> PlanResult:
+         start_day: date | None = None, study: StudyPlan | None = None) -> PlanResult:
     """Xếp lịch từ `now` trở đi.
 
     fixed: các khung đã duyệt còn ở phía trước (giữ nguyên, tính vào 4 giờ/ngày).
-    todo_until: chỉ xếp việc từ từ tới ngày này (mặc định: hôm nay).
+    todo_until: chỉ xếp việc từ từ và buổi học tới ngày này (mặc định: hôm nay).
+    study: lộ trình học (xếp trước deadline).
     """
     tz = now.tzinfo
     fixed = list(fixed or [])
@@ -221,6 +315,23 @@ def plan(now: datetime, items: list[WorkItem], rules: list[BusyRule], st: PlanSe
     def used(day: date) -> int:
         return sum(s.minutes for s in taken(day))
 
+    # Lượt 0: lộ trình học, giữ chỗ trước deadline (tính vào 4 giờ/ngày)
+    if study and study.sessions:
+        queue = list(study.sessions)
+        for day in days:
+            if day > (todo_until or first) or not queue:
+                break
+            if not study.studies_on(day):
+                continue
+            for _ in range(max(0, study.per_day - study.used.get(day, 0))):
+                if not queue:
+                    break
+                got = _place_session(day, tz, rules, st, taken(day), not_before, queue[0], study.window)
+                if got is None:
+                    res.study_skipped[day] = queue[0].title
+                    break
+                res.blocks.extend(got)
+                queue.pop(0)
     # Lượt 1: deadline, giữ 4 giờ/ngày, càng sớm càng tốt
     for day in days:
         spans = free_spans(day, tz, rules, st, taken(day), not_before)

@@ -126,7 +126,7 @@ def test_caption_task_attaches_and_copies_on_task_branch(app, repo, monkeypatch)
 def test_no_caption_asks_then_next_text_becomes_task(app, repo):
     run(app, doc_msg("tkb.pdf", app=app))
     assert "Đây là gì?" in last(app)
-    assert labels(app) == ["Thời khoá biểu", "Tư liệu cho dự án…", "Bỏ"]
+    assert labels(app) == ["Thời khoá biểu", "Lộ trình học", "Tư liệu cho dự án…", "Bỏ"]
     press(app, "Tư liệu cho dự án…")
     assert "my-app" in labels(app)
     press(app, "my-app")

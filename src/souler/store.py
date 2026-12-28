@@ -104,7 +104,7 @@ CREATE TABLE IF NOT EXISTS todos (
 );
 CREATE TABLE IF NOT EXISTS blocks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL,             -- deadline | todo
+    kind TEXT NOT NULL,             -- deadline | todo | study (item_id = roadmap_sessions.id)
     item_id INTEGER NOT NULL,
     title TEXT NOT NULL,
     start TEXT NOT NULL,            -- ISO 8601 có múi giờ
@@ -114,6 +114,34 @@ CREATE TABLE IF NOT EXISTS blocks (
     created_at REAL
 );
 -- Thông minh (giai đoạn 6)
+-- Lộ trình học (chốt 23/12/2026): chỉ một lộ trình active/paused tại một lúc
+CREATE TABLE IF NOT EXISTS roadmaps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    start_date TEXT NOT NULL,       -- YYYY-MM-DD
+    goal_date TEXT DEFAULT '',
+    weekdays TEXT DEFAULT '0,1,2,3,4,5,6',  -- 0 = Thứ Hai ... 6 = Chủ Nhật
+    per_day INTEGER DEFAULT 1,
+    win_start TEXT DEFAULT '',      -- khung giờ ưa thích HH:MM (rỗng = giờ trống sớm nhất)
+    win_end TEXT DEFAULT '',
+    template TEXT DEFAULT '',       -- lộ trình viết theo mẫu (để sửa / xem lại)
+    status TEXT DEFAULT 'active',   -- active | paused | finished | replaced | deleted
+    created_at REAL,
+    updated_at REAL
+);
+CREATE TABLE IF NOT EXISTS roadmap_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    roadmap_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,           -- thứ tự học (1, 2, ...)
+    week INTEGER DEFAULT 0,
+    week_title TEXT DEFAULT '',
+    title TEXT NOT NULL,
+    details TEXT DEFAULT '',
+    minutes INTEGER NOT NULL,
+    source TEXT DEFAULT '',         -- lo-trinh | ban | tuan | mac-dinh | uoc-tinh
+    status TEXT DEFAULT 'pending',  -- pending | done
+    done_at REAL
+);
 CREATE TABLE IF NOT EXISTS memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     text TEXT NOT NULL,
@@ -441,6 +469,47 @@ class Store:
     def blocks_of(self, kind: str, item_id: int) -> list[sqlite3.Row]:
         return list(self.db.execute("SELECT * FROM blocks WHERE kind=? AND item_id=? ORDER BY start",
                                     (kind, item_id)))
+
+    # ---------------------------------------------------------------- lộ trình học
+    def add_roadmap(self, title: str, start: str, goal: str, weekdays: str, per_day: int, window: list[str],
+                    template: str, sessions: list[dict]) -> int:
+        now = time.time()
+        cur = self.db.execute(
+            "INSERT INTO roadmaps (title, start_date, goal_date, weekdays, per_day, win_start, win_end, template, "
+            "status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,'active',?,?)",
+            (title, start, goal, weekdays, per_day, window[0], window[1], template, now, now))
+        rid = int(cur.lastrowid)
+        self.db.executemany(
+            "INSERT INTO roadmap_sessions (roadmap_id, seq, week, week_title, title, details, minutes, source) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            [(rid, i, s.get("week") or 0, s.get("week_title") or "", s["title"], s.get("details") or "",
+              int(s["minutes"]), s.get("source") or "") for i, s in enumerate(sessions, 1)])
+        self.db.commit()
+        return rid
+
+    def get_roadmap(self, rid: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM roadmaps WHERE id=?", (rid,)).fetchone()
+
+    def active_roadmap(self) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM roadmaps WHERE status IN ('active','paused') ORDER BY id DESC "
+                               "LIMIT 1").fetchone()
+
+    def update_roadmap(self, rid: int, **changes) -> None:
+        changes["updated_at"] = time.time()
+        self.db.execute(f"UPDATE roadmaps SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
+                        [*changes.values(), rid])
+        self.db.commit()
+
+    def roadmap_sessions(self, rid: int) -> list[sqlite3.Row]:
+        return list(self.db.execute("SELECT * FROM roadmap_sessions WHERE roadmap_id=? ORDER BY seq", (rid,)))
+
+    def get_roadmap_session(self, sid: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM roadmap_sessions WHERE id=?", (sid,)).fetchone()
+
+    def update_roadmap_session(self, sid: int, **changes) -> None:
+        self.db.execute(f"UPDATE roadmap_sessions SET {', '.join(k + '=?' for k in changes)} WHERE id=?",
+                        [*changes.values(), sid])
+        self.db.commit()
 
     # ---------------------------------------------------------------- trí nhớ & ngữ cảnh (giai đoạn 6)
     def add_memory(self, text: str, kind: str = "personal", source: str = "chat") -> int:

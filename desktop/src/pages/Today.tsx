@@ -11,6 +11,7 @@ function kindText(it: DayItem): string {
   if (it.type === 'class') parts.push('Học', ...(it.room ? [`phòng ${it.room}`] : []));
   else if (it.type === 'busy') parts.push('Bận');
   else if (it.type === 'work') parts.push('Làm deadline', ...(it.due_text ? [`hạn ${it.due_text}`] : []));
+  else if (it.type === 'study') parts.push('Học theo lộ trình');
   else parts.push('Việc từ từ');
   if (it.status === 'projected') parts.push('dự kiến, chưa duyệt');
   return `${parts.join(' · ')} · ${range}`;
@@ -56,7 +57,8 @@ export function TodayPage({ onNavigate }: { onNavigate: (p: PageKey) => void }) 
   const nextItem = d.next;
   const hasProjected = d.items.some((x) => x.status === 'projected');
   const sugg = d.suggestion && hidden !== `${d.date}|${d.suggestion.title}` ? d.suggestion : null;
-  const canMark = it && (it.type === 'work' || it.type === 'todo') && it.status === 'approved' && it.id != null;
+  const canMark =
+    it && (it.type === 'work' || it.type === 'todo' || it.type === 'study') && it.status === 'approved' && it.id != null;
 
   return (
     <div className="page-inner today">

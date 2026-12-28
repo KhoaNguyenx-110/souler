@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
-from .planner import (CLASS, DEADLINE, ONCE, TODO, WEEKLY, BusyRule, PlannedBlock, PlanResult, PlanSettings, Span,
+from .planner import (CLASS, DEADLINE, ONCE, STUDY, TODO, WEEKLY, BusyRule, PlannedBlock, PlanResult, PlanSettings, Span,
                       WorkItem, plan)
 from .store import DL_ACTIVE
 from .telegram import buttons
@@ -287,7 +287,7 @@ class TimetableService:
         start = now if day <= now.date() else datetime.combine(day, time(0, 0), tzinfo=self.tz)
         items, _ = self.work_items(now)
         res = plan(start, items, self.busy_rules(), self.settings(), fixed=self.fixed_spans(now), todo_until=day,
-                   start_day=day)
+                   start_day=day, study=self.app.roadmap.study_plan(now))
         return DayPlan(day, res.on(day), res)
 
     def day_label(self, day: date) -> str:
@@ -307,6 +307,8 @@ class TimetableService:
         if kind == DEADLINE:
             dl = self.store.get_deadline(item_id)
             return f"📌 {title}" + (f" (hạn {fmt_dt(dl.due_dt)})" if dl else "")
+        if kind == STUDY:
+            return f"📘 {title}"
         return f"🧹 {title} (việc từ từ)"
 
     def plan_text(self, dp: DayPlan) -> str:
@@ -339,6 +341,9 @@ class TimetableService:
         if res and dp.day in res.over_days:
             out.append(f"\n⚡ Ngày này phải làm {fmt_minutes(res.over_days[dp.day])} (quá "
                        f"{fmt_minutes(self.cfg.daily_max_minutes)}) để kịp hạn.")
+        if res and dp.day in res.study_skipped:
+            out.append(f"\n📘 Không đủ giờ trống cho buổi \"{res.study_skipped[dp.day]}\" nên buổi này lùi sang ngày "
+                       "học kế tiếp (cả lộ trình lùi theo).")
         if res:
             for (kind, iid), miss in res.short.items():
                 dl = self.store.get_deadline(iid) if kind == DEADLINE else None
@@ -417,8 +422,9 @@ class TimetableService:
             elif now >= s - lead:
                 mins = max(0, int((s - now).total_seconds() // 60))
                 when = f"{mins} phút nữa" if mins else "Bắt đầu bây giờ"
+                extra = self.app.roadmap.reminder_extra(b) if b["kind"] == STUDY else ""
                 await self.app.notify(
-                    f"⏰ {when}: {s:%H:%M}–{e:%H:%M} {self._item_label(b['kind'], b['item_id'], b['title'])}",
+                    f"⏰ {when}: {s:%H:%M}–{e:%H:%M} {self._item_label(b['kind'], b['item_id'], b['title'])}{extra}",
                     buttons([("Đã làm", f"bk:done:{b['id']}"), ("Bỏ lỡ", f"bk:miss:{b['id']}")]))
                 self.store.update_block(b["id"], reminded=1)
         # 21:00: lịch ngày mai
@@ -434,6 +440,9 @@ class TimetableService:
         today = now.date().isoformat()
         if self.store.kv_get("last_brief") == today and not self.store.kv_get(f"plan_morning:{today}"):
             self.store.kv_set(f"plan_morning:{today}", "1")
+            changes = self.app.roadmap.reflow()  # buổi học hôm qua không bấm = chưa học: giữ đúng thứ tự lộ trình
+            if changes:
+                await self.app.notify("📘 Hôm qua chưa ghi nhận buổi học, cả lộ trình lùi một buổi.\n" + "\n".join(changes))
             if self.store.kv_get(f"plan_day:{today}") not in ("approved", "skipped"):
                 dp = self.make_plan(now.date())
                 if dp.new:
@@ -445,6 +454,9 @@ class TimetableService:
             await self.app.notify("Không thấy khung giờ đó.")
             return
         self.store.update_block(bid, status="done")
+        if b["kind"] == STUDY:
+            await self.app.roadmap.block_done(b)
+            return
         msg = f"Tốt lắm! Đã ghi nhận {self._item_label(b['kind'], b['item_id'], b['title'])}."
         if b["kind"] == DEADLINE and (dl := self.store.get_deadline(b["item_id"])) and dl.effort_min:
             done, planned = self._block_minutes(DEADLINE, dl.id, self.now())
@@ -465,6 +477,9 @@ class TimetableService:
             await self.app.notify("Không thấy khung giờ đó.")
             return
         self.store.update_block(bid, status="missed")
+        if b["kind"] == STUDY:
+            await self.app.roadmap.block_missed(b)
+            return
         now = self.now()
         items, _ = self.work_items(now)
         res = plan(now, items, self.busy_rules(), self.settings(), fixed=self.fixed_spans(now),

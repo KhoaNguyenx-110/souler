@@ -33,6 +33,7 @@ from .report import (CHAT_SYSTEM_PROMPT, SOULER_LABEL, TASK_SYSTEM_PROMPT, build
 from .store import (CANCELLED as T_CANCELLED, DL_ACTIVE, DONE, FAILED, FINISHED, QUEUED, RUNNING, STATUS_VI,
                     WAIT_CONTINUE, Store, Task)
 from .telegram import TelegramError, buttons, send_now
+from .roadmap import RoadmapService
 from .timetable import TIMEPLAN_RULES, TimetableService
 
 log = logging.getLogger("souler")
@@ -52,7 +53,7 @@ Souler đây. Các lệnh:
 
 GỬI / NHẬN FILE:
 Gửi file kèm chú thích "/task <dự án> <việc>": file thành tư liệu của task (vào thư mục tu-lieu/ trên nhánh task).
-Gửi file không chú thích: Souler hỏi Thời khoá biểu / Tư liệu cho dự án / Bỏ.
+Gửi file không chú thích: Souler hỏi Thời khoá biểu / Lộ trình học / Tư liệu cho dự án / Bỏ.
 Nhận: {kinds}, mỗi file ≤ 20 MB.
 Báo cáo task có nút 📎 để gửi file PDF / Word / Excel / PowerPoint mới làm ra về đây.
 /file <số task>   Xem và lấy lại các file đó
@@ -74,6 +75,12 @@ Việc từ từ: "khi nào rảnh thì dọn phòng" hoặc /viec <nội dung>
 /lichhoc   Thời khoá biểu và giờ bận · /viec   Danh sách việc từ từ
 /done v<số> · /sua v<số> · /xoa v<số>: việc từ từ · /xoa b<số>: giờ bận
 Mỗi tối {plan_time} Souler gửi lịch ngày mai để duyệt, nhắc trước {remind:g} phút mỗi khung.
+
+LỘ TRÌNH HỌC:
+Gửi file lộ trình (PDF / Word), bấm "Lộ trình học" (hoặc chú thích "xếp giờ học cho tôi"): Souler đọc, hỏi Lưu / Sửa /
+Bỏ, rồi xếp từng buổi vào giờ trống (trước deadline). Bỏ lỡ một buổi thì cả lộ trình lùi một buổi.
+/lotrinh   Tiến độ · /lotrinh mau   File mẫu để viết lộ trình (Souler đọc chính xác, không phải đoán)
+/lotrinh sua <nội dung> · /lotrinh gio <HH:MM-HH:MM> · /lotrinh dung · /lotrinh tiep · /lotrinh xoa
 
 TRÍ NHỚ & BÁO CÁO:
 /moi   Mở cuộc trò chuyện mới (dùng chung với app trên máy; cuộc cũ được tóm tắt, xem lại trên app)
@@ -104,6 +111,7 @@ COMMANDS = [
     ("lichhoc", "Thời khoá biểu và giờ bận"),
     ("ban", "Thêm giờ bận: /ban <nội dung>"),
     ("viec", "Việc từ từ: /viec <nội dung>"),
+    ("lotrinh", "Lộ trình học: tiến độ (/lotrinh mau: file mẫu)"),
     ("moi", "Mở cuộc trò chuyện mới"),
     ("nho", "Trí nhớ của Souler: /nho [nội dung]"),
     ("tuan", "Báo cáo tuần"),
@@ -158,6 +166,7 @@ class Souler:
         self._bg: set[asyncio.Task] = set()
         self.deadlines = DeadlineService(self, clock=clock, calendar=calendar)
         self.timetable = TimetableService(self)
+        self.roadmap = RoadmapService(self)
         self.files = FileService(self)
         self.memory = MemoryService(self)
         self.weekly = WeeklyReport(self)
@@ -473,6 +482,12 @@ class Souler:
                 coro = self.timetable.edit_text(text)
             elif self.deadlines.editing:
                 coro = self.deadlines.edit_text(text)
+            elif self.roadmap.editing:
+                coro = self.roadmap.edit_text(text)
+            elif self.roadmap.editing_saved:
+                coro = self.roadmap.edit_saved(text)
+            elif self.roadmap.awaiting_window and await self.roadmap.window_text(text):
+                return
             else:
                 coro = self.chat(text)
             self._spawn(coro)
@@ -512,6 +527,8 @@ class Souler:
             self._spawn(self.timetable.command_busy(rest))
         elif cmd == "/viec":
             self._spawn(self.timetable.command_todo(rest))
+        elif cmd in ("/lotrinh", "/lộtrình"):
+            self._spawn(self.roadmap.command(rest))
         elif cmd in ("/done", "/xoa", "/sua"):
             num, _, more = rest.partition(" ")
             if not num.isdigit():
@@ -757,6 +774,9 @@ class Souler:
         elif kind in ("tp", "pl", "bk"):
             action, _, arg = rest.partition(":")
             await self.timetable.on_callback(kind, action, arg, chat_id, msg_id, msg_text)
+        elif kind == "rm":
+            action, _, arg = rest.partition(":")
+            await self.roadmap.on_callback(action, arg, chat_id, msg_id, msg_text)
         elif kind == "mem":
             action, _, arg = rest.partition(":")
             await self.memory.on_callback(action, arg, chat_id, msg_id, msg_text)

@@ -21,6 +21,7 @@ function kindLine(it: DayItem): string {
     busy: 'Giờ bận khác',
     work: 'Khung làm deadline',
     todo: 'Việc từ từ',
+    study: 'Buổi học · lộ trình',
   }[it.type];
   const state = {
     fixed: it.now ? 'đang diễn ra' : '',
@@ -71,7 +72,7 @@ export function WeekPage() {
   let picked: { day: (typeof d.days)[number]; it: DayItem } | null = null;
   const all = d.days.flatMap((day, di) => day.items.map((it, ii) => ({ key: `${di}-${ii}`, day, it })));
   const found = all.find((x) => x.key === sel) ??
-    all.find((x) => (x.it.type === 'work' || x.it.type === 'todo') && !x.it.past) ?? null;
+    all.find((x) => (x.it.type === 'work' || x.it.type === 'todo' || x.it.type === 'study') && !x.it.past) ?? null;
   if (found) picked = { day: found.day, it: found.it };
   const selKey = found?.key ?? '';
 
@@ -182,7 +183,7 @@ export function WeekPage() {
                 <span className="muted small">{kindLine(picked.it)}</span>
               </div>
               <div className="week-detail-actions">
-                {picked.it.status === 'approved' && picked.it.id != null && (picked.it.type === 'work' || picked.it.type === 'todo') && (
+                {picked.it.status === 'approved' && picked.it.id != null && (picked.it.type === 'work' || picked.it.type === 'todo' || picked.it.type === 'study') && (
                   <>
                     <button className="btn" disabled={busy} onClick={() => act(`/api/blocks/${picked!.it.id}/done`, {})}>Đã làm</button>
                     <button className="btn" disabled={busy} onClick={() => act(`/api/blocks/${picked!.it.id}/missed`, {})}>Bỏ lỡ</button>
@@ -207,6 +208,7 @@ export function WeekPage() {
             <span><i className="sw class" />Học (chừa {d.travel_minutes} phút đi lại)</span>
             <span><i className="sw work" />Khung làm deadline</span>
             <span><i className="sw todo" />Việc từ từ</span>
+            <span><i className="sw study" />Buổi học</span>
             <span><i className="sw projected" />Dự kiến, chưa duyệt</span>
             <span><i className="sw busy" />Bận khác</span>
             <span><i className="sw due" />Hạn deadline</span>
