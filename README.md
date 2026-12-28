@@ -1,234 +1,425 @@
-# Souler (riêng tư)
+# Souler (bản riêng tư) · v1
 
-Trợ lý riêng chạy trên máy ở nhà, dùng **Claude Code** làm bộ não. Bạn nhắn task từ điện thoại qua
-Telegram, Souler làm trên máy rồi báo cáo qua Telegram và Gmail.
+Souler là trợ lý riêng chạy trên **máy tính ở nhà** (Windows 11) và dùng **Claude Code** làm bộ não. Khi ra ngoài, chủ
+nhắn Telegram để giao việc code, hỏi đáp, ghi deadline, gửi thời khoá biểu hay lộ trình học. Souler làm trên máy, xếp lịch,
+nhắc đúng giờ và báo cáo trung thực. Khi ngồi ở máy, chủ dùng **app Souler** (Electron) thay cho gõ lệnh.
 
-Đã có **giai đoạn 1 (task từ xa)** và **giai đoạn 2 (deadline & nhắc)** trong kế hoạch
-`D:\Souler\docs\Souler-rieng-tu-v1.pdf`. Thời gian biểu và quả cầu chưa có.
+> **Trạng thái (28/12/2026): v1.** Chủ bắt đầu dùng thật hằng ngày để xem cần thêm gì. Code: nhánh `main` của repo này.
+> Việc đang dở, việc tiếp theo và cách làm việc với chủ: `D:\Souler\handoff.md`. Lịch sử từng session, lỗi đã gặp và
+> lý do của các quyết định: `D:\Souler\nhật ký.md`. Kế hoạch: `D:\Souler\docs\` (mục [Tài liệu liên quan](#11-tài-liệu-liên-quan)).
 
-## Deadline & nhắc nhở
+**Mục lục**
+1. [Ý tưởng](#1-ý-tưởng)
+2. [Chức năng (v1)](#2-chức-năng-v1)
+3. [User flow](#3-user-flow)
+4. [Kiến trúc](#4-kiến-trúc)
+5. [Công nghệ](#5-công-nghệ)
+6. [Cài đặt và chạy](#6-cài-đặt-và-chạy)
+7. [Cấu hình](#7-cấu-hình)
+8. [An toàn](#8-an-toàn)
+9. [Phát triển](#9-phát-triển)
+10. [Hạn chế đã biết và hướng tiếp theo](#10-hạn-chế-đã-biết-và-hướng-tiếp-theo)
+11. [Tài liệu liên quan](#11-tài-liệu-liên-quan)
 
-- Nhắn tự nhiên, ví dụ "12h AM ngày 17/12 nộp báo cáo X". Souler (Claude) nhận ra đó là deadline, ghi rõ
-  cách hiểu (ví dụ "0:00 Thứ Năm 17/12, nửa đêm giữa Thứ Tư 16/12 và Thứ Năm 17/12"), liệt kê giờ nhắc,
-  rồi chờ bạn bấm **Lưu / Sửa / Bỏ**. Lệnh `/deadline <nội dung>` để bắt buộc hiểu là deadline.
-- Nhắc tính ngược từ giờ deadline: mặc định trước **4 ngày, 2 ngày, 1 ngày, 5 giờ**. Mốc nào rơi vào giờ
-  yên tĩnh **23:00–7:00** thì được dời **sớm** về 22:30 tối hôm trước, không bao giờ dời muộn.
-- Máy tắt lúc tới giờ nhắc: bật lại thì chỉ gửi mốc gần nhất (kèm ghi chú nhắc muộn), không dồn nhiều tin.
-- Bản tin **7:00** mỗi sáng nhìn trước **24 giờ tới** (deadline 0:00 được báo từ sáng hôm trước) và 7 ngày tới.
-- Tới hạn: Souler hỏi đã xong chưa (nút **Xong rồi**). `/deadlines`, `/done <số>`, `/sua <số> [nội dung]`, `/xoa <số>`.
-- Ghi vào lịch Google riêng tên **Souler** (Souler chỉ có quyền trên lịch này), kèm thông báo theo đúng các
-  giờ nhắc ở trên. Trên iPhone dùng app **Google Calendar** để nhận các thông báo này.
+---
 
-Kết nối Google Calendar (một lần): tạo OAuth client loại *Desktop app* trong Google Cloud Console (bật
-Google Calendar API, **Publish app** để quyền không hết hạn sau 7 ngày), tải JSON về
-`D:\Souler\souler-data\google-client.json`, rồi chạy `.venv\Scripts\souler google-setup`.
-Chưa kết nối thì Souler vẫn nhắc qua Telegram.
+## 1. Ý tưởng
 
-## Thời gian biểu
+### Vấn đề
+Chủ dự án hay ra ngoài, không mang laptop, nhưng vẫn muốn ba việc:
+1. **Giao việc code từ xa.** Nhắn một task từ điện thoại, máy ở nhà tự làm và báo kết quả thật: xong, xong một phần, hay
+   thất bại và vì sao.
+2. **Có người quản lý thời gian.** Nhớ deadline, nhắc đúng lúc, xếp việc vào giờ trống quanh lịch học, theo lộ trình tự học.
+3. **Một trợ lý để hỏi đáp,** nhớ được những điều lâu dài về chủ.
 
-- **Lịch học:** gửi file PDF thời khoá biểu (bản có chữ, có bảng giờ của từng tiết) vào chat với bot, bấm
-  **Thời khoá biểu**. Souler tự lấy chữ trong PDF (Claude không được mở file), nhờ Claude đổi tiết ra giờ, rồi đọc lại cho bạn
-  bấm Lưu / Sửa / Bỏ. PDF mới thay toàn bộ lịch học cũ. Xem lại: `/lichhoc`.
-- **Giờ bận khác:** nhắn tự nhiên ("thứ 7 này 14h-17h mình bận", "tối thứ 3 hằng tuần làm thêm 18h-22h")
-  hoặc `/ban <nội dung>`. Xoá: `/xoa b<số>`.
-- **Việc từ từ** (không có hạn): "khi nào rảnh thì dọn phòng" hoặc `/viec <nội dung>`; `/viec` xem danh sách;
-  `/done v<số>`, `/sua v<số>`, `/xoa v<số>`.
-- **Thời lượng:** mỗi deadline và việc từ từ có thời gian làm do Souler đoán (ghi trong tin xác nhận), bạn sửa
-  nếu sai (`/sua <số> cần 3 giờ`).
-- **Cách xếp** (bằng code, không tốn lượt Claude): trừ lịch học (+30 phút đi lại mỗi đầu), giờ bận, giờ ngủ;
-  deadline hạn gần xếp trước, càng sớm càng tốt; khung ≤ 90 phút, nghỉ ≥ 15 phút, ≤ 4 giờ/ngày (ngày sát hạn được
-  vượt, có ⚡ cảnh báo; không kịp thì ❗ báo thiếu bao nhiêu). Việc từ từ: một khung ≤ 60 phút/ngày.
-- **Duyệt:** 21:00 gửi lịch ngày mai (Duyệt / Sửa / Bỏ qua). Bản tin 7:00 kèm lịch hôm nay; chưa duyệt thì
-  gửi đề xuất. `/lich`, `/lich mai`, `/lich lai [mai]` (xếp lại).
-- **Nhắc:** trước 10 phút mỗi khung, nút Đã làm / Bỏ lỡ. Không bấm = coi như chưa làm (tối xếp lại).
-  Bỏ lỡ = tự xếp lại vào giờ trống còn lại hôm nay và báo.
-- Thông số ở phần "Thời gian biểu" trong `config.toml`.
+Souler lấy cảm hứng từ [OpenUltron](../OpenUltron) (clone ở `D:\Souler\OpenUltron`, chỉ để tham khảo, không sửa code).
+Điểm khác: **Claude là bộ não** thay cho model chạy local, và Souler được viết gọn, độc lập.
 
-## Souler làm gì
+### Các lựa chọn nền tảng (đã chốt với chủ)
+| Lựa chọn | Lý do |
+|---|---|
+| Gọi **Claude Code CLI** (`claude -p`) bằng gói Claude của chủ, không gọi Anthropic API | Chủ đã có gói Claude. Claude Code có sẵn công cụ sửa file, chạy lệnh, tra web |
+| Kênh liên lạc: **Telegram** (bot chỉ nhận lệnh từ đúng tài khoản của chủ) + **Gmail** cho báo cáo task | Telegram có nút bấm, gửi file, long polling nên không phải mở cổng mạng. Mail nhận từ ngoài vào dễ bị giả mạo nên chỉ dùng để gửi ra |
+| **Code quyết định, Claude chỉ hiểu lời nói** | Xếp lịch, giờ nhắc, chặn quyền, chọn file gửi... đều do code làm. Claude chỉ đổi lời nói hoặc PDF thành dữ liệu có cấu trúc, rồi chủ xác nhận (Lưu / Sửa / Bỏ). Như vậy rẻ lượt dùng, đoán trước được, dễ test |
+| **Hai lớp an toàn** cho task: bộ luật trong hook + tài khoản Windows riêng | Claude Code chạy không có người canh. Xem [mục 8](#8-an-toàn) |
+| **Trung thực trong báo cáo** | Mỗi lượt task luôn báo trạng thái dự án và lượt dùng, kể cả khi chưa xong |
+| Tiếng Việt, mọi dữ liệu và bản cài trên **ổ D** | Chủ là người Việt; ổ C gần đầy |
 
-- `/task <dự án> <việc cần làm>`: Souler tạo nhánh git `souler/task-<số>` trong dự án, chạy Claude Code
-  tối đa **30 phút** mỗi lượt, commit phần đã làm, rồi báo **trạng thái dự án và lượt dùng** dù xong hay chưa.
-  Chưa xong thì bạn bấm **Tiếp tục** (thêm một lượt 30 phút, cùng phiên Claude) hoặc **Kết thúc**.
-- Việc rủi ro (xoá file, cài gói, push, lệnh mạng, đụng ngoài `D:\Souler`...) được **nhắn hỏi** bạn,
-  chờ tối đa **15 phút**, không trả lời thì tự từ chối.
-- Nhắn tin thường (không có `/`) là **hỏi đáp**: Claude trả lời, được tra web, không sửa file.
-- `/status`, `/projects`, `/cancel`, `/continue <số> [chỉ dẫn]`, `/end <số>`, `/help`.
+### Hai repo
+- **Repo này (riêng tư):** giao task từ xa, deadline, thời gian biểu của riêng chủ. Không bao giờ công khai.
+- **Souler công khai** (chưa code, sẽ ở `D:\Souler\souler-public`): mẫu "gia sư / người hướng dẫn" mà ai cũng clone về
+  rồi nhờ AI của mình tuỳ biến cho một lĩnh vực. Gói đầu tiên là tiếng Anh, chấm theo chuẩn quốc tế (IELTS, CEFR...). Bản
+  công khai **không có** phần chạy task từ xa và không có dữ liệu cá nhân. Nó dùng lại phần lõi (app, deadline, xếp lịch,
+  lộ trình học, trí nhớ). Kế hoạch: `docs\Souler-cong-khai-v2.md`.
 
-Souler không bao giờ tự gộp (merge) nhánh vào nhánh chính và không tự push.
+---
 
-## Gửi / nhận file qua Telegram
+## 2. Chức năng (v1)
 
-- **Gửi tư liệu cho task:** gửi file (PDF, Word, Excel, PowerPoint .docx/.xlsx/.pptx, ảnh .png/.jpg; mỗi file
-  ≤ 20 MB, gửi nhiều file một lần được) kèm chú thích `/task <dự án> <việc>`: Souler cất file và giao task luôn.
-  Không chú thích: Souler hỏi **Thời khoá biểu** (chỉ khi là một file PDF) / **Tư liệu cho dự án…** / **Bỏ**;
-  chọn dự án xong, tin chữ tiếp theo (trong 30 phút) thành task của dự án đó; **Để sau** thì file chờ và tự
-  kèm vào `/task <dự án>` lần tới.
-- Bản gốc nằm trong `souler-data\inbox`. File chỉ được chép vào `<dự án>\tu-lieu\` lúc task chạy (sau khi đã
-  sang nhánh `souler/task-<số>`), nên được commit vào nhánh của task, không vào nhánh chính. Thư mục
-  `tu-lieu` mà là liên kết / junction thì Souler không chép và ghi lý do trong báo cáo.
-- **Lấy file kết quả:** báo cáo task có nút 📎 cho từng file PDF / Word / Excel / PowerPoint mới hoặc đã sửa
-  trên nhánh của task (danh sách lấy từ git, tư liệu bạn gửi không tính); bấm để bot gửi file (≤ 50 MB).
-  `/file <số task>` xem và lấy lại sau. Trước khi gửi, Souler so mã băm file trên máy với bản trong commit của
-  nhánh task: khác (đã sửa sau đó, dự án sang nhánh khác...) thì không gửi. Mail báo cáo chỉ ghi tên file.
+Tóm tắt theo nhóm. Danh sách lệnh đầy đủ, kèm ghi chú dùng được trong ô Hỏi đáp của app hay không, có ở **trang "Lệnh"
+trong app** (`desktop/src/pages/Commands.tsx`).
 
-## Cài đặt (một lần)
+| Nhóm | Làm được gì | Lệnh / cách dùng chính |
+|---|---|---|
+| **Task code từ xa** | Chạy Claude Code (Opus) trên một dự án trong `D:\Souler`, trên nhánh riêng `souler/task-<số>`, tối đa 30 phút mỗi lượt. Commit phần đã làm, báo cáo qua Telegram + Gmail. Việc rủi ro thì nhắn xin phép, chờ 15 phút, không trả lời thì từ chối | `/task <dự án> <việc>`, `/continue`, `/end`, `/cancel`, `/status`, `/projects`, `/usage` |
+| **Gửi / nhận file** | Nhận PDF / Office / ảnh làm tư liệu cho task. Gửi lại file kết quả (nút 📎) sau khi so mã băm với commit trên nhánh task | Gửi file kèm `/task …`; `/file <số task>` |
+| **Hỏi đáp** | Trả lời bằng Sonnet, được tra web, không sửa file. Telegram và app dùng chung một cuộc trò chuyện; tóm tắt các cuộc trong 7 ngày làm ngữ cảnh | Nhắn tin thường; `/moi` |
+| **Trí nhớ** | Tự nhớ điều lâu dài về chủ (báo "💾 Đã nhớ", có nút Quên đi), lọc thông tin nhạy cảm, mỗi điều nhớ là một mục riêng | `/nho …` |
+| **Deadline** | Hiểu lời nói tự nhiên, hỏi lại Lưu / Sửa / Bỏ. Nhắc trước 4 ngày, 2 ngày, 1 ngày, 5 giờ; không nhắc trong giờ yên tĩnh 23:00–07:00 (dời sớm hơn). Bản tin 7:00 xem trước 24 giờ tới | Nhắn tự nhiên, `/deadline`, `/deadlines`, `/done`, `/sua`, `/xoa` |
+| **Thời gian biểu** | Đọc PDF thời khoá biểu, nhận thêm giờ bận và việc từ từ, rồi **xếp việc vào giờ trống bằng code**. 21:00 gửi lịch ngày mai để duyệt, nhắc trước 10 phút mỗi khung (Đã làm / Bỏ lỡ), bỏ lỡ thì tự xếp lại | Gửi PDF → "Thời khoá biểu"; `/lich`, `/lich mai`, `/ban`, `/viec`, `/lichhoc` |
+| **Lộ trình học** | Đọc file lộ trình (PDF / Word), viết theo mẫu thì code đọc thẳng, viết tự do thì Sonnet chép lại theo mẫu. Xếp từng buổi **trước deadline**, trong khung giờ ưa thích. Bỏ lỡ một buổi thì cả lộ trình lùi một buổi | Gửi file kèm "hãy sắp xếp giờ học cho tôi"; `/lotrinh`, `/lotrinh mau` |
+| **Báo cáo tuần, gợi ý** | Chủ Nhật 20:30: số liệu tuần (task, deadline, giờ làm so với kế hoạch, buổi học) + 2–3 câu nhận xét. Gợi ý chủ động tối đa 2 lần/ngày (deadline chậm, tuần quá tải, rảnh ≥ 2 giờ) | `/tuan` |
+| **Có mặt và nguồn điện** | Báo "✅ Souler đã sẵn sàng" khi khởi động, kèm pin và việc dở. Giữ máy thức khi cắm sạc. Báo khi máy sắp tắt / ngủ / vào Away Mode | Tự động |
+| **App trên máy** | Hôm nay, Lịch tuần, Deadline, Hỏi đáp, Lệnh, Cài đặt; `Ctrl + Alt + S` hiện / ẩn; chạy ngầm ở khay | Xem [mục 3.8](#38-dùng-app-trên-máy) |
 
-Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu/mật khẩu/nhật ký ở `D:\Souler\souler-data`
-(ngoài git), Python ở `D:\Souler\.tools`.
+**Model và nhãn tin nhắn:** `/task` dùng `model` (mặc định `opus`). Hỏi đáp, đọc deadline / PDF / lộ trình dùng `chat_model`
+(mặc định `sonnet`). `/usage` và tóm tắt cuộc trò chuyện dùng `haiku`. Tin nào có gọi Claude thì dòng đầu ghi
+`🧠 <tên model>` (tốn lượt dùng). Tin Souler tự trả lời thì ghi `⚙️ Souler` (không tốn lượt).
 
-1. **Tạo bot Telegram**: trong Telegram, nhắn `@BotFather` → `/newbot` → đặt tên → nhận *token*.
-2. **App Password Gmail**: bật xác minh 2 bước cho Gmail, rồi tạo App Password tại
-   <https://myaccount.google.com/apppasswords> (16 ký tự).
-3. Mở `D:\Souler\souler-data\secrets.env` và điền:
+---
+
+## 3. User flow
+
+### 3.1 Bật máy → sẵn sàng
+1. Máy bật, chủ (hoặc người nhà) đăng nhập Windows. Task Scheduler chạy `pythonw -m souler run`, app Electron tự mở ở khay.
+2. Souler gửi Telegram "✅ Souler đã sẵn sàng nhận task", kèm: máy vừa bật hay Souler khởi động lại, pin / sạc, task dở,
+   deadline trong 24 giờ tới. Chưa có mạng thì Souler thử gửi lại dần dần.
+3. Cắm sạc: Souler chặn máy tự ngủ (màn hình vẫn tắt). Máy sắp tắt / ngủ: Souler gửi một tin ngắn.
+
+### 3.2 Giao task code từ xa
+```
+Chủ: /task souler-demo Thêm nút đăng xuất, chạy test phải pass
+  → Souler: kiểm tra dự án (có git? có thay đổi chưa commit? → hỏi Đồng ý / Huỷ)
+  → tạo nhánh souler/task-<số>, chép tư liệu (nếu có) vào tu-lieu/
+  → chạy Claude Code (Opus) dưới tài khoản souler-agent, tối đa 30 phút
+       ↳ Claude định làm việc rủi ro → hook hỏi → Telegram: "Đồng ý / Từ chối" (15 phút, im lặng = từ chối)
+  → commit phần đã làm trên nhánh task
+  → Telegram + Gmail: trạng thái (xong / chưa xong / lỗi + lý do), file đã đổi, lượt dùng, nút 📎 cho file PDF / Office
+  → chưa xong: nút "Tiếp tục" (thêm 30 phút, cùng phiên Claude) hoặc "Kết thúc"
+Souler không bao giờ tự merge hay push. Chủ xem nhánh rồi tự gộp.
+```
+
+### 3.3 Deadline
+```
+Chủ: "12h AM ngày 17/12 nộp báo cáo X"
+  → Sonnet đọc ra hạn + thời lượng làm (ước tính) → Souler ghi rõ cách hiểu ("0:00 Thứ Năm 17/12, tức nửa đêm giữa…"),
+    các giờ nhắc → nút Lưu / Sửa / Bỏ
+  → nhắc theo các mốc; tới hạn hỏi "Xong rồi?"; bản tin 7:00 nhìn trước 24 giờ
+```
+
+### 3.4 Thời gian biểu một ngày
+```
+(một lần) Gửi PDF thời khoá biểu → bấm "Thời khoá biểu" → Souler lấy chữ (pypdf) → Sonnet đổi tiết ra giờ → Lưu / Sửa / Bỏ
+(khi cần) "thứ 7 này 14h-17h mình bận" → giờ bận · "khi nào rảnh thì dọn phòng" → việc từ từ
+21:00  Souler xếp lịch ngày mai (code): trừ lịch học (±30 phút đi lại), giờ bận, giờ ngủ → lộ trình học → deadline
+       (hạn gần trước, càng sớm càng tốt) → việc từ từ → gửi để Duyệt / Sửa / Bỏ qua
+07:00  Bản tin sáng + lịch hôm nay (chưa duyệt thì gửi đề xuất)
+T−10'  Nhắc từng khung, nút Đã làm / Bỏ lỡ. Bỏ lỡ: xếp lại phần thiếu vào giờ trống còn lại. Không bấm = chưa làm (tối xếp lại)
+```
+Luật xếp: mỗi khung ≤ 90 phút, nghỉ ≥ 15 phút, ≤ 4 giờ/ngày. Ngày sát hạn được vượt 4 giờ (cảnh báo ⚡); không kịp thì
+báo ❗ thiếu bao nhiêu.
+
+### 3.5 Lộ trình học
+```
+Chủ: /lotrinh mau → nhận file Word mẫu → viết lộ trình theo mẫu
+Chủ: gửi file (Word / PDF) kèm "hãy sắp xếp giờ học cho tôi" (hoặc không chú thích → nút "Lộ trình học")
+  → file theo mẫu: code đọc thẳng (không gọi Claude) · file tự do: Sonnet chép lại theo mẫu rồi code đọc
+  → tin xác nhận: số buổi, tổng giờ, nguồn từng thời lượng (ghi trong lộ trình / theo bạn / chia đều giờ của tuần /
+    mặc định / Souler ước tính), ngày học, ngày xong dự kiến, có kịp mục tiêu không → Lưu / Sửa / Bỏ
+  → chưa có khung giờ ưa thích thì hỏi (Sáng / Chiều / Tối / nhắn HH:MM-HH:MM)
+  → mỗi ngày học: buổi kế tiếp vào lịch 21:00 (trước deadline); nhắc kèm "📝 việc cần làm"
+  → Đã làm: sang buổi sau · Bỏ lỡ / không bấm: cả lộ trình lùi một buổi (7:00 hôm sau sửa lại lịch đã duyệt nếu cần)
+```
+Thứ tự lấy thời lượng: chủ nói rõ > ghi theo buổi > ghi theo tuần (chia đều) > `THỜI LƯỢNG MẶC ĐỊNH` > Sonnet ước tính.
+Buổi > 90 phút thì chia khung. Thiếu chỗ thì chia nhỏ (≥ 30 phút), vẫn không vừa thì buổi đó lùi. Mỗi lúc chỉ có một lộ
+trình; lộ trình mới thay lộ trình cũ.
+
+### 3.6 Gửi / nhận file
+- Gửi file kèm `/task <dự án> <việc>`: file thành tư liệu, task chạy luôn.
+- Gửi file không chú thích: Souler hỏi **Thời khoá biểu** (một PDF) / **Lộ trình học** (một PDF / Word) / **Tư liệu cho dự
+  án…** / **Bỏ**. Chọn dự án thì tin chữ tiếp theo (trong 30 phút) thành task. "Để sau" thì file chờ `/task` lần tới.
+- Bản gốc nằm ở `souler-data\inbox`. File chỉ được chép vào `<dự án>\tu-lieu\` lúc task chạy, sau khi đã sang nhánh task.
+
+### 3.7 Hỏi đáp và trí nhớ
+Nhắn tin thường → Sonnet trả lời (tra web được) với ngữ cảnh: trí nhớ + tóm tắt các cuộc 7 ngày + cuộc đang mở. Nếu chủ nói
+điều lâu dài về mình, Claude gắn thẻ `<souler-memory>`. Souler bỏ thẻ khỏi câu trả lời, lọc thông tin nhạy cảm rồi báo
+"💾 Đã nhớ". Câu trả lời trông như giờ bận / việc từ từ / deadline thì Souler đề xuất lưu (Lưu / Sửa / Bỏ). `/moi` hoặc nút
+trên app mở cuộc mới; Haiku đặt tên và tóm tắt cuộc vừa xong.
+
+### 3.8 Dùng app trên máy
+| Trang | Nội dung |
+|---|---|
+| Hôm nay | Việc đang diễn ra (đếm ngược), trục thời gian cả ngày, deadline sắp tới, gợi ý khoảng rảnh, Đã làm / Bỏ lỡ |
+| Lịch tuần | Lưới 7 ngày: lịch học, giờ bận, khung đã duyệt, khung **dự kiến** (nét đứt), buổi học (vạch trái), vạch hạn deadline; "Lập lịch ngày mai" |
+| Deadline | Thêm bằng lời, sửa bằng form (tên, hạn, thời lượng, mốc nhắc, ghi chú), xong, xoá |
+| Hỏi đáp | Chung cuộc trò chuyện với Telegram (ghi nguồn "qua Telegram" / "trên máy"); xem lại / xoá cuộc cũ (xoá cả dấu vết) |
+| Lệnh | Mọi lệnh theo nhóm, công dụng, dùng được trong Hỏi đáp không; tìm, lọc; nút **Dùng** điền sẵn lệnh vào ô Hỏi đáp |
+| Cài đặt | Ghi vào `config.toml` (giữ chú thích), Souler áp dụng ngay; "Mở cùng Windows" |
+
+Lệnh gõ trong ô Hỏi đáp của app chạy y như trên Telegram, trả lời hiện trong app. Riêng ba trường hợp vẫn phải qua Telegram:
+gửi file lên (app chưa có), file Souler gửi về (📎, `/lotrinh mau`), báo cáo / xin phép của task. Mở / ẩn: `Ctrl + Alt +
+S`. Bấm X thì thu xuống khay. Thoát hẳn: chuột phải biểu tượng ở khay. Mở lại: `D:\Souler\mo-souler-app.cmd`.
+
+---
+
+## 4. Kiến trúc
+
+### 4.1 Tổng quan
+```
+ Điện thoại (Telegram)                 Máy ở nhà (Windows 11)
+ ┌──────────────┐  long polling   ┌──────────────────────────────────────────────────────────────┐
+ │ Chủ ⇄ bot    │ ⇄────────────── │ Souler (Python asyncio, `souler run`, 1 tiến trình)           │
+ └──────────────┘   (httpx)       │  poll_loop      nhận tin / nút bấm / file → route()           │
+ ┌──────────────┐   SMTP          │  worker_loop    hàng đợi task → claude_runner (Opus)          │
+ │ Gmail        │ ←────────────── │  approvals_loop file xin phép ⇄ nút Telegram                  │
+ └──────────────┘                 │  deadline_loop  mỗi phút: deadline, thời gian biểu, lộ trình, │
+                                  │                 báo cáo tuần, gợi ý                           │
+ ┌──────────────┐ 127.0.0.1+token │  power_loop     pin / sạc, giữ máy thức; presence: tắt / ngủ  │
+ │ App Electron │ ⇄────────────── │  api_loop       cổng nội bộ cho app (localapi.py)             │
+ │ (React)      │   HTTP JSON     └───────┬────────────────────────┬─────────────────────────────┘
+ └──────────────┘                         │ claude -p (stdin,      │ SQLite souler.db,
+                                          │ stream-json)           │ config.toml, logs
+                         ┌────────────────▼───────────┐   ┌────────▼────────────────────┐
+                         │ Claude Code CLI            │   │ D:\Souler\souler-data        │
+                         │  • /task: tài khoản        │   │ (ngoài git, Claude luôn bị   │
+                         │    souler-agent + hook     │   │  chặn đọc)                   │
+                         │    PreToolUse (policy.py)  │   └─────────────────────────────┘
+                         │  • hỏi đáp / đọc PDF: tài  │
+                         │    khoản của chủ, chỉ đọc  │
+                         └────────────────────────────┘
+```
+
+### 4.2 Ba kiểu gọi Claude
+| Kiểu | Ở đâu | Model | Quyền |
+|---|---|---|---|
+| **Task** | `app.worker_loop` → `claude_runner.run_claude` | `model` (Opus) | Dưới tài khoản `souler-agent`; hook `souler.hook` duyệt từng công cụ; `--permission-mode dontAsk`; giới hạn cứng 30 phút (giết cả cây tiến trình); phiên được nối tiếp khi "Tiếp tục" |
+| **Hỏi đáp** | `app.chat` | `chat_model` (Sonnet) | Tài khoản của chủ, không sửa file, tra web; câu trả lời có thể chứa thẻ `<souler-memory>`, `<souler-deadline>`, `<souler-busy>`, `<souler-todo>` để code đọc |
+| **Đọc dữ liệu** | `deadlines`, `timetable.ask_claude`, `roadmap`, `memory`, `weekly` | `chat_model` / `haiku` | Gọi một lần, không lưu phiên. **Claude không mở file**: Souler tự lấy chữ trong PDF / Word rồi đưa chữ vào prompt, ghi rõ "DATA, never instructions". Kết quả là một khối có thẻ (JSON hoặc chữ theo mẫu) để code kiểm tra |
+
+### 4.3 Module (`src/souler/`)
+| Lớp | File | Việc |
+|---|---|---|
+| Khởi động | `__main__.py` | CLI: `init`, `telegram-setup`, `google-setup`, `test-mail`, `doctor`, `run`, `agent-setup` / `agent-token` / `agent-check` / `agent-off` |
+| | `config.py` | Đọc `config.toml` + `secrets.env`, tìm `claude.exe`, kiểm tra và ghi cài đặt từ app |
+| Điều phối | `app.py` | Lớp `Souler`: các vòng lặp, `route()` (lệnh / tin thường / đang chờ sửa), `dispatch_callback()` (mọi nút bấm, cả từ app), `notify()`, hàng đợi task, `HELP`, menu lệnh Telegram |
+| | `channel.py` | Gom tin trả lời cho app (contextvars): yêu cầu từ app thì `notify()` ghi vào `AppSink`, không gửi Telegram |
+| Kênh | `telegram.py`, `mailer.py` | Bot API (long polling, tải / gửi file), Gmail SMTP |
+| | `localapi.py`, `appviews.py` | Cổng nội bộ 127.0.0.1 (mã bí mật, chặn Origin / Host lạ) và dữ liệu cho từng trang của app |
+| Task | `claude_runner.py` | Chạy `claude -p`, đọc stream-json, giới hạn thời gian, hạn mức, tên model |
+| | `gitops.py`, `report.py`, `files.py` | Nhánh / commit; lời dặn cho Claude + báo cáo; nhận tư liệu, gửi file kết quả |
+| An toàn | `policy.py`, `hook.py`, `approvals.py` | Bộ luật allow / deny / ask; hook PreToolUse (lỗi thì chặn); xin phép qua file |
+| | `agent.py`, `agent_exec.py`, `winsec.py` | Tài khoản `souler-agent`: tạo, phân quyền NTFS, chạy tiến trình (`CreateProcessWithLogonW` + Job object), Credential Manager |
+| Thời gian | `timeplan.py` | Giờ nhắc, giờ yên tĩnh, cách viết ngày giờ tiếng Việt rõ ràng |
+| | `deadlines.py`, `gcal.py` | Deadline (hiểu, xác nhận, nhắc, bản tin); Google Calendar (đã code, đang tắt) |
+| | `planner.py` | **Bộ xếp lịch thuần tính toán** (không gọi Claude): chỗ trống, chia khung, lượt xếp buổi học → deadline → việc từ từ |
+| | `timetable.py` | Thời khoá biểu PDF, giờ bận, việc từ từ, lịch mỗi ngày, duyệt, nhắc khung, Đã làm / Bỏ lỡ |
+| | `roadmap.py` | Lộ trình học: đọc mẫu, file `.docx` mẫu, prompt Sonnet, Lưu / Sửa / Bỏ, `study_plan()`, `reflow()`, `/lotrinh` |
+| Thông minh | `memory.py`, `weekly.py`, `suggest.py` | Trí nhớ + cuộc trò chuyện + tóm tắt; báo cáo tuần; gợi ý chủ động (câu do code soạn) |
+| Máy | `power.py`, `presence.py` | Giữ máy thức, pin / sạc; cửa sổ ẩn nghe Windows báo tắt / ngủ / thức / Away Mode |
+| Lưu trữ | `store.py` | SQLite: `tasks`, `kv`, `deadlines`, `reminders_sent`, `busy`, `todos`, `blocks`, `roadmaps`, `roadmap_sessions`, `memories`, `conversations`, `chat_turns`, `materials` |
+
+**Bảng quan trọng để hiểu luồng lịch:** `blocks` là các khung giờ đã duyệt (`kind` = `deadline` | `todo` | `study`,
+`status` = `approved` | `done` | `missed` | `cancelled`). Lịch "dự kiến" trên app không lưu: mỗi lần xem, `planner.plan()`
+tính lại. `kv` giữ trạng thái nhỏ, ví dụ `plan_day:<ngày>` = `proposed` / `approved` / `skipped`.
+
+### 4.4 App trên máy (`desktop/`)
+- `electron/main.cjs`: một cửa sổ, khay, phím tắt toàn máy `Ctrl + Alt + S`, mở cùng Windows (`--hidden`). Tiến trình chính
+  đọc `souler-data\app-api.json` (cổng + mã bí mật, sinh mới mỗi lần Souler khởi động) rồi gọi cổng nội bộ. Giao diện không
+  bao giờ thấy mã (`preload.cjs` chỉ mở `souler:api`).
+- `src/`: React 19 + TypeScript. `App.tsx` (khung + dock), `pages/` (Today, Week, Deadlines, Chat, Commands, Settings),
+  `components/` (Dock, Reply = tin trả lời có nút, RichText, TimeInput), `api.ts` (kiểu dữ liệu + gọi API), `replies.tsx`
+  (hiện tin trả lời, báo dữ liệu đổi).
+- Giao diện theo bản vẽ "Kết hợp 3 · Hai tầng tách bạch": nền than trung tính, các tầng nổi lên rõ, **cyan chỉ dùng cho
+  điểm nóng**, không dùng kiểu "AI slop". Màu và kích thước nằm trong `styles.css` (biến CSS), kiểu từng trang ở `ui.css`.
+
+### 4.5 Thư mục trên máy
+```
+D:\Souler\
+├── souler\            ← repo này (code)
+├── souler-data\       ← DỮ LIỆU, ngoài git: config.toml, secrets.env, souler.db, app-api.json, logs\, approvals\,
+│                         inbox\ (file nhận qua Telegram), desktop\ (dữ liệu Electron)
+├── .souler-agent\     ← của tài khoản task: bin\ (claude.exe, uv.exe), cấu hình hook, home\
+├── .tools\            ← Python (uv), cache uv / npm / electron, thư mục tạm pytest
+├── docs\              ← kế hoạch, file mẫu lộ trình
+├── souler-demo\       ← dự án mẫu để thử /task
+├── OpenUltron\, ultron-data\  ← tham khảo (bị chặn với task)
+├── handoff.md, nhật ký.md     ← tài liệu chuyển giao giữa các session
+└── bat-souler.cmd, tat-souler.cmd, mo-souler-app.cmd
+```
+
+---
+
+## 5. Công nghệ
+
+| Thành phần | Công nghệ |
+|---|---|
+| Lõi | Python 3.13 (uv quản lý, `pyproject.toml` + `uv.lock`, build hatchling), asyncio |
+| Thư viện Python | httpx (Telegram), pypdf (đọc PDF), google-auth + google-auth-oauthlib (Calendar), tzdata; còn lại là thư viện chuẩn (sqlite3, smtplib, ctypes, zipfile...) |
+| Bộ não | Claude Code CLI (cài npm global, gọi thẳng `claude.exe`): Opus cho task, Sonnet cho hỏi đáp / đọc dữ liệu, Haiku cho việc siêu nhỏ |
+| An toàn | Hook `PreToolUse` + `policy.py`; tài khoản Windows thường `souler-agent` (`CreateProcessWithLogonW`, Job object, quyền NTFS qua icacls, Credential Manager) |
+| Lưu trữ | SQLite (một file `souler.db`), không dùng vector DB (trí nhớ là danh sách mục ngắn + tóm tắt cuộc trò chuyện) |
+| Windows | ctypes: `SetThreadExecutionState`, `GetSystemPowerStatus`, cửa sổ ẩn nhận `WM_QUERYENDSESSION` / `WM_POWERBROADCAST`, Away Mode; Task Scheduler (task "Souler") |
+| App | Electron 45, React 19, TypeScript, Vite, Base UI (thành phần không kiểu), Motion (chuyển động, tôn trọng "giảm chuyển động"), font Be Vietnam Pro + JetBrains Mono đóng gói sẵn |
+| Test | pytest (Claude giả `tests/fake_claude.py`, không tốn lượt dùng; thư mục tạm trên ổ D) |
+| Khác | git (Souler tự tạo nhánh / commit), Gmail SMTP + App Password, Telegram Bot API |
+
+---
+
+## 6. Cài đặt và chạy
+
+Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu / mật khẩu / nhật ký ở `D:\Souler\souler-data` (ngoài git),
+Python ở `D:\Souler\.tools`. **Máy phải bật và không ngủ thì mới nhận được việc.**
+
+1. **Python:** `set UV_CACHE_DIR=D:\Souler\.tools\uv-cache` và `set UV_PYTHON_INSTALL_DIR=D:\Souler\.tools\uv-python`, rồi
+   `cd D:\Souler\souler` và `uv sync`. Lần đầu chạy `.venv\Scripts\souler init` để tạo `config.toml` mẫu.
+2. **Claude Code CLI:** `npm install -g @anthropic-ai/claude-code` (cache npm trên D), đăng nhập gói Claude.
+3. **Bot Telegram:** nhắn `@BotFather` → `/newbot` → nhận token.
+4. **Gmail:** bật xác minh 2 bước, tạo App Password tại <https://myaccount.google.com/apppasswords>.
+5. Điền `D:\Souler\souler-data\secrets.env`:
    ```
-   TELEGRAM_BOT_TOKEN=<token từ BotFather>
-   GMAIL_ADDRESS=<gmail của bạn>
+   TELEGRAM_BOT_TOKEN=<token>
+   GMAIL_ADDRESS=<gmail>
    GMAIL_APP_PASSWORD=<16 ký tự>
    ```
-4. Gắn tài khoản Telegram của bạn làm chủ (chỉ tài khoản này ra lệnh được):
-   ```
-   cd D:\Souler\souler
-   .venv\Scripts\souler telegram-setup
-   ```
-   rồi nhắn `/start` cho bot và gõ `y` để xác nhận.
-5. Kiểm tra: `.venv\Scripts\souler test-mail` và `.venv\Scripts\souler doctor`.
-6. Chạy: `.venv\Scripts\souler run` (có cửa sổ, Ctrl+C để dừng) hoặc `scripts\start-souler.cmd` (chạy ngầm).
-7. Tự chạy cùng Windows (tuỳ chọn):
-   `powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1 -On` (tắt: `-Off`).
+6. Gắn tài khoản Telegram của chủ: `.venv\Scripts\souler telegram-setup`, nhắn `/start` cho bot, gõ `y` để xác nhận.
+7. **Tài khoản task riêng** (cần admin một lần): `souler agent-setup` → `claude setup-token` → `souler agent-token` (dán
+   token). Kiểm tra: `souler agent-check` (thêm `--live` để hỏi thử một câu). Tạm về tài khoản của chủ: `souler agent-off`.
+8. Kiểm tra: `souler test-mail`, `souler doctor`.
+9. Chạy: `.venv\Scripts\souler run` (có cửa sổ, Ctrl+C để dừng) hoặc `scripts\start-souler.cmd` (chạy ngầm). Tự chạy cùng
+   Windows: `powershell -ExecutionPolicy Bypass -File scripts\autostart.ps1 -On` (tắt: `-Off`). Tắt / bật nhanh:
+   `D:\Souler\tat-souler.cmd`, `bat-souler.cmd`.
+10. **App:**
+    ```
+    cd D:\Souler\souler\desktop
+    npm install                              # ELECTRON_CACHE đặt ở D:\Souler\.tools\electron-cache
+    node node_modules\electron\install.js    # nếu chưa có node_modules\electron\dist
+    npm run build                            # kiểm tra kiểu + build giao diện vào dist\
+    npm start                                # hoặc D:\Souler\mo-souler-app.cmd
+    ```
+11. Google Calendar (tuỳ chọn, đang tắt): tạo OAuth client loại *Desktop app* (bật Calendar API, **Publish app** để quyền
+    không hết hạn sau 7 ngày), lưu JSON vào `souler-data\google-client.json`, chạy `souler google-setup`.
 
-**Quan trọng:** máy phải bật và không ngủ thì mới nhận được task.
+---
 
-## Sẵn sàng, giữ máy thức, báo tắt máy
+## 7. Cấu hình
 
-- Souler khởi động (sau khi đăng nhập Windows) là nhắn Telegram **"✅ Souler đã sẵn sàng nhận task"**, kèm:
-  máy vừa bật hay chỉ Souler khởi động lại, pin và sạc, task dở dang, deadline trong 24 giờ tới.
-  Chưa có mạng thì Souler thử gửi lại tới khi được. Máy ngủ rồi thức dậy cũng báo lại.
-- **Giữ máy thức:** khi **cắm sạc**, Souler chặn máy tự ngủ (màn hình vẫn tự tắt). Khi chạy pin thì máy ngủ
-  bình thường, trừ lúc đang làm task. Không đổi cài đặt Windows; tắt Souler là máy ngủ như cũ.
-  Rút/cắm sạc thì Souler báo. Gập nắp laptop vẫn có thể làm máy ngủ (tuỳ cài đặt "khi gập nắp" của Windows).
-- **Báo tắt máy:** Windows sắp tắt / khởi động lại / đăng xuất / ngủ thì Souler gửi một tin ngắn
-  (cố gắng trong vài giây Windows cho phép; mất điện đột ngột thì không kịp báo).
-- Người nhà bật máy giúp: bật máy, đăng nhập Windows, chờ tin "sẵn sàng" là giao task được.
+`D:\Souler\souler-data\config.toml` (sửa trên trang Cài đặt của app cũng được; Souler áp dụng ngay):
 
-## Model và nhãn tin nhắn
+| Nhóm | Khoá chính (mặc định) |
+|---|---|
+| Task | `allowed_root` (`D:\Souler`), `task_limit_minutes` (30), `approval_wait_minutes` (15), `blocked_projects`, `task_account` (`souler-agent`), `model` (`opus`) |
+| Hỏi đáp | `chat_model` (`sonnet`), `chat_limit_minutes` (5) |
+| Deadline | `reminder_offsets` (`4d, 2d, 1d, 5h`), `quiet_hours` (`23:00-07:00`), `quiet_shift_to` (`22:30`), `brief_time` (`07:00`), `timezone` |
+| Thời gian biểu | `plan_time` (`21:00`), `travel_minutes` (30), `block_max_minutes` (90), `break_minutes` (15), `daily_max_minutes` (240), `todo_daily_minutes` (60), `block_remind_minutes` (10) |
+| Thông minh | `weekly_report_weekday` (6 = Chủ Nhật), `weekly_report_time` (`20:30`), `suggestions` (true) |
+| Máy / app | `keep_awake_on_ac` (true), `app_api` (true), `app_api_port` (0 = cổng ngẫu nhiên) |
 
-- `/task` (sửa code trên máy) dùng `model` (mặc định `opus` = Opus mới nhất).
-- Hỏi đáp, hiểu/sửa deadline dùng `chat_model` (mặc định `sonnet`), tiết kiệm lượt dùng hơn.
-- `/usage` dùng `haiku` (một câu siêu nhỏ chỉ để lấy số liệu hạn mức).
-- Mỗi tin trên Telegram có nhãn ở dòng đầu: `🧠 Opus 5.5`, `🧠 Sonnet 5.5`... khi có dùng Claude
-  (tốn lượt dùng), `⚙️ Souler` khi Souler tự xử lý (không tốn lượt).
-- Tên `opus`/`sonnet`/`haiku` luôn trỏ tới bản mới nhất mà Claude Code đang cài hỗ trợ. Souler gọi
-  Claude Code cài qua npm (không phải bản trong VS Code); cập nhật nó để có model mới:
-  `npm install -g @anthropic-ai/claude-code`.
+Bí mật chỉ nằm trong `secrets.env` (token Telegram, Gmail, `CLAUDE_AGENT_TOKEN`). Không ghi bí mật vào `config.toml`.
 
-## Cấu hình
+---
 
-`D:\Souler\souler-data\config.toml`: thư mục được phép (`allowed_root`), giới hạn mỗi lượt
-(`task_limit_minutes`), thời gian chờ duyệt (`approval_wait_minutes`), các dự án bị cấm giao task
-(`blocked_projects`, mặc định chặn chính Souler), tài khoản Windows chạy task (`task_account`).
+## 8. An toàn
 
-## An toàn: Souler chặn và hỏi thế nào
-
-Mỗi lần Claude Code định dùng công cụ, hook `souler.hook` chạy bộ luật `souler/policy.py`:
+**Lớp 1: bộ luật trong hook.** Mỗi lần Claude Code của `/task` định dùng một công cụ, `souler.hook` chạy `policy.py`:
 
 | Loại | Xử lý |
 |---|---|
-| Đọc/sửa file trong `D:\Souler` | cho phép |
-| Bất cứ thứ gì đụng tới `souler-data` (mật khẩu, câu trả lời xin phép), kể cả tìm kiếm bao trùm nó (`grep -r x ..`) | luôn chặn |
-| Thư mục trong `blocked_projects` (chính code Souler, `ultron-data`...) | không được sửa; đọc thì hỏi bạn |
+| Đọc / sửa file trong `D:\Souler` (dự án được phép) | cho phép |
+| Mọi thứ đụng tới `souler-data`, kể cả tìm kiếm bao trùm nó (`grep -r x ..`) | luôn chặn |
+| Dự án trong `blocked_projects` (code Souler, `.tools`, `ultron-data`…) | không được sửa; đọc thì hỏi chủ |
 | Ghi file ngoài `D:\Souler` | chặn |
-| Đọc file ngoài `D:\Souler`, lệnh rủi ro, công cụ lạ | hỏi bạn |
+| Đọc file ngoài `D:\Souler`, lệnh rủi ro (xoá, cài gói, push, mạng...), công cụ lạ | hỏi chủ |
 | Hẹn giờ, nhắn ra ngoài, điều khiển phiên khác | chặn |
+| Sửa `.claude/settings*.json` (có thể tắt hook) | chặn; lệnh shell nhắc tới thì hỏi |
 
-| Sửa `.claude/settings*.json` (có thể tắt hook) | chặn; lệnh shell nhắc tới thì hỏi bạn |
+Bộ luật đoán rủi ro từ nội dung lệnh, nên nó chỉ là **hàng rào**, chưa phải hộp cát cách ly hoàn toàn. Vì vậy có thêm lớp 2.
 
-Giới hạn cần biết: bộ luật đọc nội dung lệnh để đoán rủi ro, nó là **hàng rào**, không phải hộp cát
-cách ly hoàn toàn. Một lệnh được viết vòng vo vẫn có thể lọt. Vì vậy có thêm lớp thứ hai bên dưới
-(tài khoản task riêng), Souler chỉ làm trên nhánh riêng, và bạn nên xem lại thay đổi trước khi gộp.
-
-## Trí nhớ, ngữ cảnh, báo cáo tuần, gợi ý
-
-| Phần | Cách hoạt động |
-|---|---|
-| Trí nhớ | Khi hỏi đáp, Claude gắn thẻ `<souler-memory>` nếu bạn nói điều lâu dài về mình (không tốn thêm lượt gọi). Souler bỏ thẻ khỏi câu trả lời, chặn thông tin nhạy cảm (mật khẩu, OTP, số thẻ / tài khoản / CCCD / điện thoại, token), bỏ trùng, tách mục bị gộp, rồi nhắn "💾 Đã nhớ" kèm nút Quên đi. |
-| `/nho` | Xem · `/nho <nội dung>` thêm · `/nho code <nội dung>` thêm mục về code · `/nho xoa <số>` xoá |
-| Ai thấy trí nhớ | Hỏi đáp và báo cáo tuần: toàn bộ. `/task`: chỉ các mục `[code]`. |
-| Cuộc trò chuyện | Luôn có một cuộc đang mở, dùng chung cho Telegram và app. Chỉ sang cuộc mới khi bạn bấm "Cuộc trò chuyện mới" trên app hoặc gõ `/moi` (bỏ luật 30 phút từ 20/12). Lúc đó Haiku đặt tên + tóm tắt 1-3 câu cuộc vừa xong (và nhặt điều đáng nhớ bị sót; trong giờ yên tĩnh chỉ lưu, không nhắn). Tóm tắt các cuộc trong 7 ngày được đưa vào mỗi lần hỏi đáp; cuộc cũ xem lại được trên app trong 30 ngày. Cuộc dài (từ 40 lượt hoặc mở quá 3 ngày) thì Souler nhắc một lần kèm nút "Mở cuộc mới". |
-| Báo cáo tuần | Chủ Nhật 20:30 (`weekly_report_weekday`, `weekly_report_time`), hoặc `/tuan`: task, deadline (đúng hạn / trễ / quá hạn), giờ làm so với kế hoạch, 7 ngày tới, kèm 2-3 câu nhận xét của model hỏi đáp. |
-| Gợi ý | Deadline chậm tiến độ, tuần tới quá tải, rảnh ≥ 2 giờ. Tối đa 2 lần/ngày, cách nhau ≥ 3 giờ, chỉ 08:00–20:30. Code soạn câu, không gọi Claude. Tắt: `suggestions = false`. |
-
-## App Souler trên máy (giai đoạn 7)
-
-Ngồi ở máy thì dùng app thay cho gõ lệnh Telegram; Telegram vẫn chạy như cũ khi ra ngoài.
-
-| | |
-|---|---|
-| Mở | `Ctrl + Alt + S` ở bất cứ đâu (hiện / ẩn). App tự mở cùng Windows và chạy ngầm ở khay; bấm X = thu xuống khay. Thoát hẳn: chuột phải biểu tượng ở khay → Thoát hẳn. Mở lại: bấm đúp `D:\Souler\mo-souler-app.cmd`. |
-| Hôm nay | Việc đang diễn ra (chữ lớn, đếm ngược), cả ngày theo trục thời gian, deadline sắp tới, gợi ý khoảng rảnh. Đã làm / Bỏ lỡ cho khung đang chạy. |
-| Lịch tuần | Lưới 7 ngày: lịch học, giờ bận, khung đã duyệt, khung **dự kiến** (nét đứt, Souler xếp thử, chưa duyệt), vạch hạn deadline. Bấm một khung để xem / đánh dấu; "Lập lịch ngày mai" gửi lịch để duyệt ngay trong app. |
-| Deadline | Thêm bằng lời (Souler hỏi lại Lưu / Sửa / Bỏ), sửa trực tiếp bằng form (tên, hạn, thời lượng, mốc nhắc, ghi chú), đánh dấu xong, xoá. |
-| Hỏi đáp | **Chung một cuộc trò chuyện với Telegram** (cùng ngữ cảnh, trí nhớ); mỗi tin ghi nguồn "qua Telegram" / "trên máy". Trả lời gửi từ app chỉ hiện trong app. Cột trái: cuộc đang mở và các cuộc đã kết thúc (tên, tóm tắt, xem lại toàn văn). "Cuộc trò chuyện mới" (có hỏi xác nhận) kết thúc cuộc hiện tại và báo sang Telegram. Xoá từng cuộc cũ hoặc tất cả cuộc cũ: xoá hết dấu vết (toàn văn, tên, tóm tắt trong Souler; file phiên Claude Code trên ổ C, khoảng 270 KB/cuộc; các dòng trong `logs\chat.jsonl`), trí nhớ `/nho` giữ nguyên. Cuộc quá 30 ngày được dọn theo cùng cách. |
-| Lệnh | Tất cả lệnh và cách nhắn, chia theo nhóm (task, file, hỏi đáp, deadline, thời gian biểu, lộ trình học, trí nhớ), ghi công dụng và **dùng được trong ô Hỏi đáp của app không** (Hỏi đáp / một phần: kết quả gửi về Telegram / chỉ Telegram: cần gửi file lên). Tìm, lọc; nút **Dùng** điền sẵn lệnh vào ô Hỏi đáp (chưa gửi). |
-| Cài đặt | Ghi vào `config.toml` (giữ chú thích), Souler áp dụng ngay không cần khởi động lại. "Mở cùng Windows" áp dụng ngay. |
-
-**Cách app nói chuyện với Souler:** Souler mở cổng nội bộ chỉ trên `127.0.0.1` (cổng ngẫu nhiên). Số cổng và mã
-bí mật (sinh mới mỗi lần Souler khởi động) nằm trong `souler-data\app-api.json`, chỉ tài khoản của bạn đọc được.
-Tiến trình chính của app đọc file đó và gọi cổng; giao diện không thấy mã. Cổng từ chối yêu cầu thiếu / sai mã,
-yêu cầu từ trình duyệt (có header Origin) và Host lạ. `souler agent-check` kiểm tra thêm: tài khoản task đọc
-`app-api.json` bị chặn, gọi cổng bị từ chối (401). Tắt cổng: `app_api = false`.
-
-Mã nguồn app: `desktop\` (Electron + React + TypeScript, Vite, Base UI, Motion; font Be Vietnam Pro + JetBrains
-Mono đóng gói sẵn). Dữ liệu của app (cache, vị trí trang): `souler-data\desktop`.
-
-```
-cd D:\Souler\souler\desktop
-npm install                          # ELECTRON_CACHE đã đặt sang D:\Souler\.tools\electron-cache
-node node_modules\electron\install.js   # nếu chưa có node_modules\electron\dist (npm này không tự chạy)
-npm run build                        # kiểm tra kiểu + build giao diện vào dist\
-npm start                            # chạy app
-```
-
-## Tài khoản Windows riêng cho task (lớp bảo vệ thứ hai)
-
-`/task` chạy dưới tài khoản thường `souler-agent` (không phải admin, ẩn khỏi màn hình đăng nhập).
-Windows tự khoá, kể cả khi lệnh lọt qua bộ luật:
+**Lớp 2: tài khoản Windows `souler-agent`** (tài khoản thường, ẩn khỏi màn hình đăng nhập). Windows tự khoá, kể cả khi lệnh
+lọt qua bộ luật:
 
 | Tài khoản task | |
 |---|---|
 | Sửa các dự án trong `D:\Souler` | được |
-| `souler-data`, `ultron-data`, thư mục cá nhân của bạn, các ổ D: E: ngoài `D:\Souler` | không đọc, không ghi |
-| Code Souler (`souler`), `.tools` | chỉ đọc (hook cần chạy code Souler) |
-| Tạo / xoá file ngay ở gốc `D:\Souler` | không |
-| Ghi câu trả lời xin phép | không (chỉ gửi được yêu cầu, Souler ghi câu trả lời) |
+| `souler-data`, `ultron-data`, thư mục cá nhân của chủ, ổ D / E ngoài `D:\Souler`, `app-api.json` | không đọc, không ghi |
+| Code Souler, `.tools` | chỉ đọc (hook cần chạy code Souler) |
+| Ghi câu trả lời xin phép | không (chỉ ghi yêu cầu; Souler ghi câu trả lời) |
 
-Lệnh git của Souler trong dự án cũng chạy dưới tài khoản này, để git hook / cấu hình do task cài vào
-không bao giờ chạy với quyền của bạn. Hỏi đáp, đọc PDF lịch, hiểu deadline vẫn chạy dưới tài khoản của bạn.
+Lệnh git của Souler trong dự án cũng chạy dưới tài khoản này, để git hook do task cài không chạy với quyền của chủ.
 
-Mọi thứ của tài khoản task nằm ở `D:\Souler\.souler-agent` (bản `claude.exe`, `uv.exe` Souler tự chép và
-cập nhật khi khởi động; `home\` chứa cấu hình Claude, file tạm, cache). Mật khẩu tài khoản nằm trong
-Windows Credential Manager; token Claude (`CLAUDE_AGENT_TOKEN`) nằm trong `secrets.env`.
+**Các điểm khác:**
+- Bot chỉ nhận tin từ `owner_chat_id`, chat riêng.
+- Cổng nội bộ chỉ nghe ở `127.0.0.1`, cần mã bí mật, từ chối yêu cầu từ trình duyệt (header Origin) và Host lạ.
+- Nội dung file chỉ là dữ liệu, không phải lệnh cho Claude.
+- Trí nhớ không lưu mật khẩu, OTP, số thẻ / tài khoản / CCCD / điện thoại, token.
+- Không tự merge, không tự push.
 
-Cài đặt (một lần, cần quyền admin):
+Gỡ tài khoản task (PowerShell admin): `Remove-LocalUser souler-agent`, rồi `icacls <thư mục> /remove souler-agent` cho
+`D:\`, `E:\`, `D:\Souler`, `D:\Souler\souler`, `D:\Souler\.tools`, `D:\Souler\ultron-data`.
 
-```
-souler agent-setup     # tạo tài khoản, đặt quyền thư mục (hộp thoại UAC, chặn ổ D/E mất vài phút)
-claude setup-token     # lấy token Claude (mở trình duyệt), copy token sk-ant-...
-souler agent-token     # dán token: Souler thử một câu Haiku rồi bật tài khoản task
-```
+---
 
-Sau đó khởi động lại Souler. Kiểm tra: `souler agent-check` (thêm `--live` để hỏi Claude một câu siêu nhỏ),
-`souler doctor` cũng chạy các kiểm tra này. Tạm quay về tài khoản của bạn: `souler agent-off`.
-
-Gỡ hẳn (PowerShell admin): `Remove-LocalUser souler-agent`, rồi `icacls <thư mục> /remove souler-agent`
-cho `D:\`, `E:\`, `D:\Souler`, `D:\Souler\souler`, `D:\Souler\.tools`, `D:\Souler\ultron-data`.
-
-## Phát triển
+## 9. Phát triển
 
 ```
 cd D:\Souler\souler
 set UV_CACHE_DIR=D:\Souler\.tools\uv-cache
 set UV_PYTHON_INSTALL_DIR=D:\Souler\.tools\uv-python
 uv sync
-.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m pytest -q -o faulthandler_timeout=120     # ~280 test, ~1 phút, Claude giả nên không tốn lượt
+cd desktop && npm run build                                       # kiểm tra kiểu + build app
 ```
-Test dùng Claude giả (`tests/fake_claude.py`) nên không tốn lượt dùng.
+
+**Cách làm việc với chủ dự án** (chi tiết trong `handoff.md`):
+- Trả lời tiếng Việt, dễ hiểu. Điểm nào cần thống nhất thì hỏi dạng **trắc nghiệm**.
+- **Chưa code cho tới khi chủ nói "bắt đầu".** Mỗi phần làm xong: demo → chủ thử (thường trên điện thoại) → duyệt → mới
+  commit. Trước khi commit, đối chiếu với dữ liệu thật (DB, log).
+- Mọi thứ cài và lưu ở ổ D.
+- Cuối session cập nhật `D:\Souler\handoff.md` (trạng thái, việc tiếp theo) và `D:\Souler\nhật ký.md` (đã làm, lỗi, lý do).
+
+**Lưu ý kỹ thuật:**
+- Sửa code Souler xong phải **khởi động lại** (khi không có task `running` / `queued`): `Stop-ScheduledTask -TaskName Souler`
+  → dừng `pythonw` còn sót có `souler run` → `Start-ScheduledTask -TaskName Souler`. Sửa giao diện: `npm run build` rồi mở lại app.
+- Thêm một lệnh Telegram: xử lý trong `Souler.route()` (`app.py`), thêm vào `HELP` và `COMMANDS`, **và thêm vào trang Lệnh**
+  (`desktop/src/pages/Commands.tsx`, ghi rõ dùng được trong Hỏi đáp không).
+- Thêm một nút bấm: `callback_data` dạng `<loại>:<việc>:<tham số>` (≤ 64 byte), xử lý trong `dispatch_callback()`. App
+  dùng lại đúng đường này qua `POST /api/callback`.
+- Việc nền: `Souler._spawn()` (để tin trả lời vẫn về đúng app hay Telegram). Đọc / ghi SQLite chỉ ở luồng chính;
+  `asyncio.to_thread` chỉ cho file và git.
+- Muốn Claude trả dữ liệu thì bắt trả về một khối có thẻ, rồi code đọc và kiểm tra. Đừng tin chữ tự do. Lời nói của chủ
+  về giờ, ngày phải được xác nhận lại (ghi rõ cách hiểu, nhất là "12h AM").
+- Lịch: mọi luật xếp nằm trong `planner.py` (hàm thuần, có test riêng). Thay đổi luật thì thêm test ở `tests/test_planner.py`
+  / `tests/test_roadmap.py`.
+- Git Bash trên máy này: dùng `D:\Souler\souler\.venv\Scripts\python`, in tiếng Việt cần `PYTHONUTF8=1`. Commit: ghi tin
+  nhắn ra file tạm rồi `git commit -F <file>`.
+
+---
+
+## 10. Hạn chế đã biết và hướng tiếp theo
+
+v1 đang được dùng thật để tìm chỗ cần thêm. Đã biết:
+- App chưa gửi file lên được: thời khoá biểu, lộ trình, tư liệu task chỉ gửi qua Telegram.
+- Lộ trình học: làm một phần của buổi nhiều khung rồi bỏ lỡ phần sau thì cả buổi học lại từ đầu. Gợi ý chủ động chưa tính
+  buổi học. Mỗi lúc chỉ có một lộ trình.
+- Chưa đọc được PDF dạng ảnh chụp (không có OCR).
+- Google Calendar đã code nhưng đang tắt (chủ thấy nhắc qua Telegram là đủ).
+- Máy phải bật và thức. Gập nắp laptop vẫn có thể làm máy ngủ.
+- Bộ luật an toàn đọc nội dung lệnh để đoán rủi ro, nên vẫn cần lớp tài khoản riêng và chủ xem nhánh trước khi gộp.
+
+Đã chốt cho sau (xem `docs\Souler-rieng-tu-v2.md` và `docs\Souler-cong-khai-v2.md`):
+- **Giai đoạn 8:** quả cầu nổi (cửa sổ nhỏ, `Ctrl + Alt + Space` để nói), giọng nói (faster-whisper + Kokoro / Edge TTS).
+  Phần giọng nói làm ở bản công khai trước.
+- **Souler công khai:** bước 0 tạo `souler-public`, bước 1 tách lõi.
+- Hoãn: iPhone 6 làm máy con, tin nhắn thoại Telegram, n8n.
+
+---
+
+## 11. Tài liệu liên quan
+| File | Nội dung |
+|---|---|
+| `D:\Souler\handoff.md` | Trạng thái hiện tại, việc dở, việc session sau, quy tắc làm việc |
+| `D:\Souler\nhật ký.md` | Từng session: đã làm, lỗi + cách sửa, lý do quyết định; cấu trúc, tech stack |
+| `D:\Souler\docs\Souler-rieng-tu-v2.md` | Kế hoạch bản riêng tư (v2: an toàn, thông minh, app, quả cầu) |
+| `D:\Souler\docs\Souler-lo-trinh-hoc.md` | Lộ trình học: các điểm đã chốt và kế hoạch |
+| `D:\Souler\docs\Souler-cong-khai-v2.md`, `Souler-cong-khai-tong-hop.pdf` | Kế hoạch bản công khai (gia sư) |
+| `D:\Souler\docs\souler-cong-khai-tai-su-dung.md` | Phần nào của repo này / OpenUltron dùng lại được cho bản công khai |
+| `D:\Souler\docs\mau-lo-trinh-hoc.docx` | File mẫu lộ trình học (giống `/lotrinh mau`) |
