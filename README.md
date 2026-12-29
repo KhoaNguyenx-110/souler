@@ -46,7 +46,9 @@ Souler lấy cảm hứng từ [OpenUltron](../OpenUltron) (clone ở `D:\Souler
 | Tiếng Việt, mọi dữ liệu và bản cài trên **ổ D** | Chủ là người Việt; ổ C gần đầy |
 
 ### Hai repo
-- **Repo này (riêng tư):** giao task từ xa, deadline, thời gian biểu của riêng chủ. Không bao giờ công khai.
+- **Repo này:** giao task từ xa, deadline, thời gian biểu. Code được đưa lên GitHub để người khác tự cài trên máy của mình
+  ([setup.md](setup.md)), nhưng **không bao giờ chứa dữ liệu cá nhân**: token bot, Gmail, chat id, database... chỉ nằm
+  trong `souler-data` trên từng máy, ngoài git.
 - **Souler công khai** (chưa code, sẽ ở `D:\Souler\souler-public`): mẫu "gia sư / người hướng dẫn" mà ai cũng clone về
   rồi nhờ AI của mình tuỳ biến cho một lĩnh vực. Gói đầu tiên là tiếng Anh, chấm theo chuẩn quốc tế (IELTS, CEFR...). Bản
   công khai **không có** phần chạy task từ xa và không có dữ liệu cá nhân. Nó dùng lại phần lõi (app, deadline, xếp lịch,
@@ -266,6 +268,9 @@ D:\Souler\
 ---
 
 ## 6. Cài đặt và chạy
+
+> **Cài trên máy khác (gói Claude Pro / Max, thư mục bất kỳ):** làm theo [setup.md](setup.md), từng bước một. Phần dưới
+> đây là bản tóm tắt cho máy của chủ.
 
 Mọi thứ nằm trên ổ D: code ở `D:\Souler\souler`, dữ liệu / mật khẩu / nhật ký ở `D:\Souler\souler-data` (ngoài git),
 Python ở `D:\Souler\.tools`. **Máy phải bật và không ngủ thì mới nhận được việc.**
